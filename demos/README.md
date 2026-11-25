@@ -40,6 +40,7 @@ require network access.
 | [dataset_settlement_class.py](dataset_settlement_class.py) | GHSL settlement class in 1975 and 2020 over 50 km around Gothenburg | `settlement_1975.plot()` / `settlement_2020.plot()` |
 | [dataset_satellite_imagery.py](dataset_satellite_imagery.py) | Sentinel-2 true-colour image from Digital Earth Sweden | `imagery.plot()` |
 | [dataset_weather.py](dataset_weather.py) | SMHI weather stations | `weather.plot("air_temperature")` |
+| [dataset_weather_forecast.py](dataset_weather_forecast.py) | Next 24 hours of temperature in Stockholm (°C) from Open-Meteo | `forecast.plot()` |
 | [dataset_air_quality.py](dataset_air_quality.py) | SMHI air-quality stations | `air_quality.plot("NO2")` |
 | [dataset_hydrology.py](dataset_hydrology.py) | SMHI hydrology stations | `hydrology.plot("discharge_daily")` |
 | [dataset_ocean.py](dataset_ocean.py) | SMHI ocean stations | `ocean.plot("sea_level")` |

@@ -225,9 +225,9 @@ def _status(parameter):
     return "advertised" if parameter["candidates"] else "not_advertised"
 
 
-def _availability(args, historical):
+def _availability_result(args, *, now, spatial_scope, data_kind, notes):
     lon, lat = args._wgs84
-    result = dict(
+    return dict(
         source=args.source,
         query=dict(
             x=args.location[0],
@@ -235,24 +235,18 @@ def _availability(args, historical):
             crs=args.crs,
             longitude=lon,
             latitude=lat,
-            max_distance_m=args.max_distance_m,
         ),
-        queried_at=datetime.now(UTC).isoformat(),
+        queried_at=now.isoformat(),
         coverage_kind="advertised",
         observations_verified=False,
         gap_free=None,
         complete=True,
-        spatial_scope=("position_history" if historical else "catalogue_positions")
-        if args.source == "smhi"
-        else "global_model_documentation",
-        notes=[
-            "Only parameters supported by weather_history are listed. "
-            "Advertised periods may contain missing readings; observations are not downloaded."
-        ],
+        spatial_scope=spatial_scope,
+        notes=notes,
         parameters={
             name: dict(
                 unit=_VARIABLES[name][2],
-                data_kind="observation" if args.source == "smhi" else "reanalysis",
+                data_kind=data_kind,
                 candidates=[],
                 complete=True,
             )
@@ -262,6 +256,22 @@ def _availability(args, historical):
         requests=0,
         download_bytes=0,
     )
+
+
+def _availability(args, historical):
+    result = _availability_result(
+        args,
+        now=datetime.now(UTC),
+        spatial_scope=("position_history" if historical else "catalogue_positions")
+        if args.source == "smhi"
+        else "global_model_documentation",
+        data_kind="observation" if args.source == "smhi" else "reanalysis",
+        notes=[
+            "Only parameters supported by weather_history are listed. "
+            "Advertised periods may contain missing readings; observations are not downloaded."
+        ],
+    )
+    result["query"]["max_distance_m"] = args.max_distance_m
     if args.source == "smhi":
         if not historical:
             result["notes"].append(

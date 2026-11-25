@@ -15,6 +15,8 @@ import pkgutil
 import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qsl, urlsplit
@@ -151,11 +153,11 @@ def _parameter(url):
     return url.split("/parameter/")[1].split("/")[0]
 
 
-def _history_send(request, **kwargs):
+def _open_meteo_send(request, *, host, path, **kwargs):
     url = urlsplit(str(request.url))
     assert request.method == "GET"
-    assert url.scheme == "https" and url.netloc == "archive-api.open-meteo.com"
-    assert url.path == "/v1/archive"
+    assert url.scheme == "https" and url.netloc == host
+    assert url.path == path
     params = dict(parse_qsl(url.query))
     body = json.dumps(
         {
@@ -170,7 +172,13 @@ def _history_send(request, **kwargs):
                 "wind_direction_10m": "°",
             },
             "hourly": {
-                "time": [1577836800],
+                "time": [
+                    int(
+                        datetime.fromisoformat(params["start_date"])
+                        .replace(tzinfo=UTC)
+                        .timestamp()
+                    )
+                ],
                 "temperature_2m": [4.5],
                 "wind_speed_10m": [3],
                 "wind_direction_10m": [270],
@@ -482,18 +490,31 @@ FETCH_TRAFIKLAB = {
 }
 CRS_NONE = {"violates": "crs_resolvable", "label": "no-crs"}
 
-CASES = [
-    Case(
-        "weather_history",
+
+def _weather_series_case(name, start, host, path):
+    return Case(
+        name,
         bounds=None,
         arguments={
             "source": "open_meteo",
             "location": (X0, Y0),
-            "start": "2020-01-01",
-            "end": "2020-01-01T01:00",
+            "start": start,
+            "end": f"{start}T01:00",
             "cache_ttl_s": 0,
         },
-        sources={"httpx2.Client.send": _history_send},
+        sources={"httpx2.Client.send": partial(_open_meteo_send, host=host, path=path)},
+    )
+
+
+CASES = [
+    _weather_series_case(
+        "weather_history", "2020-01-01", "archive-api.open-meteo.com", "/v1/archive"
+    ),
+    _weather_series_case(
+        "weather_forecast",
+        datetime.now(UTC).date().isoformat(),
+        "api.open-meteo.com",
+        "/v1/forecast",
     ),
     Case("point_cloud", sources=_site(footprints=False)),
     Case(
@@ -868,8 +889,11 @@ def _assert_web_content(package, fmt):
             assert tiff.width * tiff.height > 0
 
 
-def test_python_only_temporal_collection_refuses_lossy_export(tmp_path, monkeypatch):
-    [case] = _cases(("weather_history", None))
+@pytest.mark.parametrize("name", ["weather_history", "weather_forecast"])
+def test_python_only_temporal_collection_refuses_lossy_export(
+    name, tmp_path, monkeypatch
+):
+    [case] = _cases((name, None))
     with producing(case, tmp_path, monkeypatch) as run:
         assert len(run.result) == 3
         run.arm()

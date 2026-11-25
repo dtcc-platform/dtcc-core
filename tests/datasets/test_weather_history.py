@@ -3,6 +3,8 @@
 import copy
 import csv
 import json
+from datetime import UTC, datetime
+from importlib import import_module
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 import httpx2
@@ -14,6 +16,7 @@ from pyproj import Geod, Transformer
 from dtcc_core import datasets
 from dtcc_core.datasets import _weather_history as common
 from dtcc_core.datasets.dataset import DatasetUpstreamError
+from dtcc_core.datasets.weather_forecast import WeatherForecastLimitError
 from dtcc_core.datasets.weather_history import (
     NoMatchingStation,
     WeatherHistoryDatasetArgs,
@@ -24,6 +27,8 @@ from dtcc_core.model import Bounds, Point, TimeSeries, TimeSeriesCollection
 
 SMHI = "https://opendata-download-metobs.smhi.se/api/version/1.0"
 OPEN = "https://archive-api.open-meteo.com/v1/archive"
+FORECAST = "https://api.open-meteo.com/v1/forecast"
+CUSTOMER_FORECAST = "https://customer-api.open-meteo.com/v1/forecast"
 ORTHOGRAPHIC_CRS = "+proj=ortho +lat_0=0 +lon_0=0 +datum=WGS84 +units=m"
 NAMES = ["air_temperature", "wind_speed", "wind_direction"]
 START = int(np.datetime64("2020-01-01T00:00", "ms").astype(np.int64))
@@ -212,6 +217,95 @@ def history(source="open_meteo", **kwargs):
         args["max_distance_m"] = 50_000
     args.update(kwargs)
     return datasets.weather_history(**args)
+
+
+@pytest.fixture
+def forecast_server(server, monkeypatch):
+    class ForecastDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2020, 1, 1, 12, tzinfo=UTC).astimezone(tz)
+
+    module = import_module("dtcc_core.datasets.weather_forecast")
+    monkeypatch.setattr(module, "datetime", ForecastDateTime)
+    responses, calls, _ = server
+    responses[FORECAST] = responses[CUSTOMER_FORECAST] = responses[OPEN]
+    return responses, calls
+
+
+def forecast(**kwargs):
+    args = dict(
+        location=Point(x=18.05, y=59.34),
+        crs="EPSG:4326",
+        start="2020-01-01T00:00:00.000000001Z",
+        end="2020-01-01T02:00:00Z",
+        cache_ttl_s=0,
+    )
+    return datasets.weather_forecast(**(args | kwargs))
+
+
+def test_forecast_scalar_preserves_valid_times_and_provenance(forecast_server):
+    _, calls = forecast_server
+    result = forecast(parameters="wind_speed", api_key="test-secret")
+    assert datasets.list()["weather_forecast"] is datasets.weather_forecast
+    assert isinstance(result, TimeSeries)
+    assert result.role == "forecast"
+    assert result.unit == "m/s"
+    assert result.times.tolist() == [common._ns("2020-01-01T01:00:00Z")]
+    assert result.values.tolist() == [[3.0]]
+    assert result.dataset_context.identity.name == "weather_forecast"
+    assert result.dataset_context.metadata.result_kind == "time_series"
+    assert "api_key" not in result.dataset_context.request.parameters
+    metadata = result.attributes["series_metadata"]
+    assert metadata["model_requested"] == "best_match"
+    assert metadata["model"] is None
+    assert metadata["coverage_complete"]
+    assert result.attributes["location"]["point"].transform.srs == "EPSG:4326"
+    [(endpoint, query)] = calls
+    assert endpoint == CUSTOMER_FORECAST
+    assert query["apikey"] == "test-secret"
+    assert query["hourly"] == "wind_speed_10m"
+    assert query["start_date"] == query["end_date"] == "2020-01-01"
+    assert "models" not in query
+
+
+def test_forecast_availability_and_window_validation(forecast_server):
+    _, calls = forecast_server
+    advertised = datasets.weather_forecast.availability(
+        location=(18.05, 59.34), crs="EPSG:4326", parameters="wind_speed"
+    )
+    parameter = advertised["parameters"]["wind_speed"]
+    assert parameter["status"] == "advertised"
+    assert parameter["data_kind"] == "forecast"
+    [period] = parameter["candidates"][0]["periods"]
+    assert period["start"] == "2020-01-01T00:00:00.000000000"
+    assert period["end_exclusive"] == "2020-01-17T00:00:00.000000000"
+    with pytest.raises(
+        ValidationError, match="Forecast interval must lie within"
+    ) as exc:
+        forecast(end="2020-01-17T00:00:00.000000001", api_key="test-secret")
+    assert "test-secret" not in str(exc.value)
+    with pytest.raises(ValidationError, match="Forecast interval must lie within"):
+        forecast(start="2019-12-31T23:59:59.999999999")
+    assert advertised["requests"] == 0
+    assert calls == []
+    forecast(start=period["start"], end=period["end_exclusive"])
+    assert calls[0][1]["end_date"] == "2020-01-16"
+
+
+def test_forecast_errors_use_forecast_identity_and_limits(forecast_server):
+    responses, _ = forecast_server
+    with pytest.raises(WeatherForecastLimitError, match="max_observations"):
+        forecast(max_observations=1)
+    responses[FORECAST]["utc_offset_seconds"] = 3600
+    empty = forecast(parameters="air_temperature")
+    assert empty.role == "forecast" and len(empty) == 0
+    [error] = empty.attributes["upstream_errors"]
+    assert error["dataset"] == "weather_forecast"
+    assert error["failure_class"] == "invalid_payload"
+    with pytest.raises(DatasetUpstreamError) as exc:
+        forecast(strict_live=True)
+    assert exc.value.dataset == "weather_forecast"
 
 
 @pytest.mark.parametrize("kind", ["tuple", "point", "bounds"])

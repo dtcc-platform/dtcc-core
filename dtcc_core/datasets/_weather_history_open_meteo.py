@@ -1,8 +1,8 @@
-"""ERA5 histories sampled through Open-Meteo's archive API."""
+"""Hourly series from Open-Meteo's archive and forecast APIs."""
 
 import numpy as np
 
-from ._weather_history import _guard, _ns, _output_point, _store
+from ._weather_history import _DAY, _guard, _ns, _output_point, _store
 from .dataset import DatasetUpstreamError
 
 _VARIABLES = {
@@ -10,12 +10,14 @@ _VARIABLES = {
     "wind_speed": ("wind_speed_10m", "m/s", "m/s", 10),
     "wind_direction": ("wind_direction_10m", "°", "degrees", 10),
 }
-_ENDPOINT = "https://archive-api.open-meteo.com/v1/archive"
-_CUSTOMER = "https://customer-archive-api.open-meteo.com/v1/archive"
 
 
 def _build_open_meteo(args, result, client, lon, lat, errors):
-    endpoint = _CUSTOMER if args.api_key else _ENDPOINT
+    archive = args.model == "era5"
+    host, path = ("archive-api", "archive") if archive else ("api", "forecast")
+    prefix = "customer-" if args.api_key else ""
+    endpoint = f"https://{prefix}{host}.open-meteo.com/v1/{path}"
+    role = "reanalysis" if archive else "forecast"
     location_id = "open_meteo:location"
     records = {name: {} for name in args.parameter_names}
     successful = False
@@ -23,24 +25,25 @@ def _build_open_meteo(args, result, client, lon, lat, errors):
     grid_point = None
     left, end = _ns(args.start), _ns(args.end)
     while left < end:
-        right = min(end, left + args.chunk_days * 86_400_000_000_000)
+        right = min(end, left + args.chunk_days * _DAY)
         query = {
             "latitude": lat,
             "longitude": lon,
             "start_date": str(np.datetime64(left, "ns").astype("datetime64[D]")),
             "end_date": str(np.datetime64(right - 1, "ns").astype("datetime64[D]")),
             "hourly": ",".join(_VARIABLES[name][0] for name in args.parameter_names),
-            "models": "era5",
             "temperature_unit": "celsius",
             "wind_speed_unit": "ms",
             "timeformat": "unixtime",
             "timezone": "GMT",
         }
+        if archive:
+            query["models"] = args.model
         if args.api_key:
             query["apikey"] = args.api_key
         try:
             payload = client.json(endpoint, query)
-            with _guard(endpoint):
+            with _guard(endpoint, client):
                 parsed, location = _parse(
                     payload, args.parameter_names, left, right, client
                 )
@@ -76,23 +79,28 @@ def _build_open_meteo(args, result, client, lon, lat, errors):
     for name, readings in records.items():
         variable, source_unit, unit, height = _VARIABLES[name]
         ordered = sorted(readings)
+        description = (
+            f"ERA5 {variable} sampled through Open-Meteo"
+            if archive
+            else f"Open-Meteo Best Match forecast of {variable}"
+        )
         _store(
             result,
             (location_id, name),
             np.array(ordered, dtype="datetime64[ns]"),
             [readings[time] for time in ordered],
             unit,
-            "reanalysis",
+            role,
             {
                 "source": "open_meteo",
-                "data_kind": "reanalysis",
-                "model": "era5",
-                "model_requested": "era5",
+                "data_kind": role,
+                "model": args.model if archive else None,
+                "model_requested": args.model,
                 "variable": variable,
                 "source_unit": source_unit,
                 "height_above_ground_m": height,
                 "temporal_semantics": "instantaneous",
-                "description": f"ERA5 {variable} sampled through Open-Meteo",
+                "description": description,
                 "quality_available": False,
                 "endpoint": endpoint,
             },

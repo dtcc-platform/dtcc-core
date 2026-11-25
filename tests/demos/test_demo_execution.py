@@ -49,6 +49,7 @@ def preview_without_windows(monkeypatch, tmp_path):
         "dataset_city_surface_mesh.py",
         "dataset_city_flat_mesh.py",
         "dataset_city.py",
+        "dataset_weather_forecast.py",
     ),
 )
 def test_demo_executes_cleanly(demo_name, preview_without_windows):
