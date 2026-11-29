@@ -273,3 +273,55 @@ def test_geographic_legend_uses_ellipsoid_and_subtracts_holes(plt, with_hole, ex
     )
     ax = model.plot(show=False)
     assert [t.get_text() for t in ax.get_legend().get_texts()] == expected
+
+
+@pytest.mark.parametrize(
+    "attributes, landuses",
+    [
+        ({}, [LanduseClasses.WATER] * 4),
+        ({"ua_code": ["14100", "11100", "12220"], "ua_class": ["A", "B"]}, []),
+    ],
+)
+def test_plot_tolerates_class_lists_not_aligned_with_surfaces(
+    plt, attributes, landuses
+):
+    landuse = Landuse(landuses=landuses)
+    surfaces = MultiSurface()
+    surfaces.surfaces = [
+        Surface().from_polygon(box(i, 0, i + 1, 1), 0) for i in range(3)
+    ]
+    landuse.add_geometry(surfaces, "MULTISURFACE")
+    landuse.attributes.update(attributes)
+
+    ax = landuse.plot(show=False)
+
+    assert len(ax.patches) == 3
+
+
+def test_plot_into_caller_axes_uses_the_plain_legend(plt, monkeypatch):
+    from dtcc_core import datasets
+
+    monkeypatch.setattr(
+        "dtcc_core.io.data.download_urban_atlas", lambda bounds, year: _urban_atlas()
+    )
+    landuse = datasets.urban_atlas(bounds=(0.0, 0.0, 100.0, 100.0))
+    assert landuse.dataset_context is not None
+    fig, ax = plt.subplots()
+
+    landuse.plot(ax=ax, show=False)
+
+    # The panel layout (smaller font, axes shrunk for legend rows) needs panel axes.
+    assert ax.get_legend().get_texts()[0].get_fontsize() == 7
+
+
+def test_scale_bar_just_below_a_power_of_ten(plt):
+    from dtcc_core.model.object.landuse import _draw_scale_bar
+    from dtcc_core.plotting.style import get_theme
+
+    fig, ax = plt.subplots()
+    ax.set_xlim(0, 5 * (1000 - 1e-13))
+    ax.set_ylim(0, 1)
+
+    _draw_scale_bar(ax, get_theme(None), "m")
+
+    assert [t.get_text() for t in ax.texts] == ["500 m"]

@@ -342,7 +342,7 @@ class Landuse(Object):
                     facecolors,
                     colors,
                     crs,
-                    panel=presentation_enabled,
+                    panel=panel_ax is not None,
                 )
         else:
             ax.text(
@@ -407,9 +407,12 @@ class Landuse(Object):
 
     def _plot_classes(self):
         """Return a legend label and colour per surface."""
+        count = len(self.surfaces)
         codes = self.attributes.get("ua_code")
-        if isinstance(codes, list) and len(codes) == len(self.surfaces):
-            names = self.attributes.get("ua_class") or [None] * len(codes)
+        if isinstance(codes, list) and len(codes) == count:
+            names = self.attributes.get("ua_class")
+            if not isinstance(names, list) or len(names) != count:
+                names = [None] * count
             labels = [
                 URBAN_ATLAS_SHORT_NAMES.get(str(code)) or name or str(code)
                 for code, name in zip(codes, names, strict=True)
@@ -419,8 +422,8 @@ class Landuse(Object):
                 for code in codes
             ]
             return labels, facecolors
-        names = [value.name for value in self.landuses]
-        names += ["UNKNOWN"] * (len(self.surfaces) - len(names))
+        names = [value.name for value in self.landuses][:count]
+        names += ["UNKNOWN"] * (count - len(names))
         labels = [name.replace("_", " ").capitalize() for name in names]
         return labels, [
             LANDUSE_CLASS_COLORS.get(name, UNKNOWN_LANDUSE_COLOR) for name in names
@@ -579,6 +582,8 @@ def _draw_scale_bar(ax, colors, unit):
     if target <= 0:
         return
     magnitude = 10 ** np.floor(np.log10(target))
+    if magnitude > target:  # log10 rounded up just below a power of ten
+        magnitude /= 10
     length = max(step * magnitude for step in (1, 2, 5) if step * magnitude <= target)
     x0 = xmin + 0.04 * (xmax - xmin)
     y0 = ymin + 0.05 * (ymax - ymin)

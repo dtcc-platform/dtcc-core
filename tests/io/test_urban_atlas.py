@@ -54,16 +54,17 @@ def serve(monkeypatch, tmp_path):
 def fake_service(serve):
     """Serve three pages of non-road features and one road feature."""
     calls = []
-    pages = [
-        {
+    # Keyed by record offset. The service returns fewer records than requested
+    # (its own maxRecordCount), so the second page starts at offset 1.
+    pages = {
+        0: {
             "features": [
                 _feature("11210", "Discontinuous dense urban fabric", box(0, 0, 50, 50))
             ],
             "properties": {"exceededTransferLimit": True},
         },
-        {"features": [], "exceededTransferLimit": True},
-        {"features": [_feature("14100", "Green urban areas", box(50, 0, 150, 50))]},
-    ]
+        1: {"features": [_feature("14100", "Green urban areas", box(50, 0, 150, 50))]},
+    }
     road = {"features": [_feature("12220", "Other roads", box(-500, 50, 500, 60))]}
 
     def handler(request):
@@ -71,10 +72,7 @@ def fake_service(serve):
         calls.append(dict(params))
         if params["where"].endswith("= '12220'"):
             return httpx2.Response(200, json=road)
-        offset = int(params["resultOffset"])
-        return httpx2.Response(
-            200, json=pages[offset // urban_atlas.URBAN_ATLAS_PAGE_SIZE]
-        )
+        return httpx2.Response(200, json=pages[int(params["resultOffset"])])
 
     serve(handler)
     return calls
@@ -91,7 +89,7 @@ def test_download_paginates_clips_and_fetches_road_separately(fake_service):
 
     non_road = [c for c in fake_service if c["where"].endswith("<> '12220'")]
     road = [c for c in fake_service if c["where"].endswith("= '12220'")]
-    assert [c["resultOffset"] for c in non_road] == ["0", "1000", "2000"]
+    assert [c["resultOffset"] for c in non_road] == ["0", "1"]
     assert "maxAllowableOffset" not in non_road[0]
     assert (
         float(road[0]["maxAllowableOffset"]) == urban_atlas.URBAN_ATLAS_ROAD_SIMPLIFY_M
@@ -230,6 +228,32 @@ def test_upstream_failures_raise_typed_errors_and_are_not_cached(
     assert error.value.failure_class == failure_class
     assert error.value.status_code == status_code
     assert list(tmp_path.rglob("*.gpkg")) == []
+
+
+def test_empty_page_with_more_results_is_an_upstream_error(serve, tmp_path):
+    page = {"features": [], "exceededTransferLimit": True}
+    serve(lambda req: httpx2.Response(200, json=page))
+
+    with pytest.raises(DatasetUpstreamError, match="empty page") as error:
+        urban_atlas.download_urban_atlas_geodataframe(BOUNDS)
+
+    assert error.value.failure_class == "invalid_payload"
+    assert list(tmp_path.rglob("*.gpkg")) == []
+
+
+def test_clipping_drops_lines_left_by_geometry_repair():
+    # The spike from (1, 2) to (1, 3) becomes a LineString after make_valid.
+    spike = {
+        "type": "Polygon",
+        "coordinates": [
+            [[0, 0], [2, 0], [2, 2], [1, 2], [1, 3], [1, 2], [0, 2], [0, 0]]
+        ],
+    }
+
+    clipped = urban_atlas._clip_polygon(spike, box(0, 0, 4, 4))
+
+    assert clipped.geom_type in ("Polygon", "MultiPolygon")
+    assert clipped.area == pytest.approx(4.0)
 
 
 def test_paging_stops_after_the_page_limit(monkeypatch, serve):

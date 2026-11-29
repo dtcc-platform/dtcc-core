@@ -252,8 +252,10 @@ def _query_features(
         params["maxAllowableOffset"] = simplify
 
     features = []
-    for page_index in range(URBAN_ATLAS_MAX_PAGES):
-        params["resultOffset"] = page_index * URBAN_ATLAS_PAGE_SIZE
+    for _ in range(URBAN_ATLAS_MAX_PAGES):
+        # The service may return fewer records than requested (its own
+        # maxRecordCount), so the next page starts after the records received.
+        params["resultOffset"] = len(features)
         try:
             payload = client.json(url, params=params)
         except HttpTransportError as exc:
@@ -282,6 +284,13 @@ def _query_features(
             )
         if not exceeded:
             return features
+        if not page:
+            raise _upstream_error(
+                year,
+                url,
+                "invalid_payload",
+                "the service reported more results but returned an empty page",
+            )
     raise _upstream_error(
         year,
         url,
@@ -387,7 +396,13 @@ def _clip_polygon(geometry, area):
                 or not np.array_equal(points[0], points[-1])
             ):
                 raise ValueError("expected a finite, closed polygon ring")
-    return make_valid(shapely.geometry.shape(geometry)).intersection(area)
+    # Repair can add lines or points (from spikes or collapsed edges); keep only
+    # the polygonal parts, since older GEOS cannot intersect mixed collections.
+    repaired = shapely.get_parts(
+        shapely.get_parts(make_valid(shapely.geometry.shape(geometry)))
+    )
+    polygons = [part for part in repaired if part.geom_type == "Polygon"]
+    return shapely.geometry.MultiPolygon(polygons).intersection(area)
 
 
 def empty_urban_atlas_geodataframe():
