@@ -5,7 +5,7 @@ from typing import Any
 
 import numpy as np
 
-from ..geometry import Surface
+from ..geometry import MultiSurface, Surface
 from .object import GeometryType, Object
 
 
@@ -179,27 +179,37 @@ class Landuse(Object):
             )
         return sections
 
+    def _surface_collections(self) -> list[MultiSurface]:
+        """Prefer the native multisurface, otherwise use the most detailed polygon LoD."""
+        native = self.get_geometry(GeometryType.MULTISURFACE)
+        if native is not None:
+            return [native]
+        by_lod = {}
+        for record in self.geometry.values():
+            if isinstance(record.geometry, MultiSurface) and record.lod is not None:
+                try:
+                    lod = float(record.lod)
+                except ValueError:
+                    continue
+                by_lod.setdefault(lod, []).append(record.geometry)
+        return by_lod[max(by_lod)] if by_lod else []
+
     @property
     def surfaces(self) -> list[Surface]:
-        """
-        Access the list of surfaces representing land use polygons.
-
-        Returns
-        -------
-        list[Surface]
-            Surfaces stored under the MultiSurface geometry, or an empty list.
-        """
-        geom = self.get_geometry(GeometryType.MULTISURFACE)
-        if geom is None:
-            return []
-        return geom.surfaces
+        """Land-use polygons in attachment order at the selected level of detail."""
+        collections = self._surface_collections()
+        if len(collections) == 1:
+            return collections[0].surfaces
+        return [
+            surface for collection in collections for surface in collection.surfaces
+        ]
 
     def to_geojson(self, crs: str | None = None) -> dict[str, Any]:
         """Return the land use polygons as a GeoJSON FeatureCollection.
 
-        Each surface of the ``MULTISURFACE`` geometry with at least three
-        vertices becomes one ``Polygon`` feature with its holes kept. Its
-        properties are ``landuse``, the :class:`LanduseClasses` name (``null``
+        Each selected surface with at least three vertices becomes one ``Polygon``
+        feature with its holes kept. A native multisurface takes precedence
+        over the most detailed numeric LoD. Feature properties are ``landuse``, the :class:`LanduseClasses` name (``null``
         when ``landuses`` does not hold one class per surface), and each
         attribute named in ``SURFACE_ATTRIBUTES`` that holds one value per
         surface. The other attributes form the collection ``metadata``.
@@ -225,10 +235,10 @@ class Landuse(Object):
         )
 
         model = exported_coordinates(self)
-        geometry = model.get_geometry(GeometryType.MULTISURFACE)
-        surfaces = [] if geometry is None else list(geometry.surfaces)
-        geometries = [] if geometry is None else [geometry, *surfaces]
-        source_crs = resolve_source_crs(model, geometries)
+        surfaces = model.surfaces
+        source_crs = resolve_source_crs(
+            model, [*model._surface_collections(), *surfaces]
+        )
         count = len(surfaces)
         aligned = {
             key: value
@@ -303,13 +313,17 @@ class Landuse(Object):
             plot_polygon_geometries,
         )
 
+        from ...io.geojson import exported_coordinates
+
+        model = exported_coordinates(self)
+        crs = model._plot_crs()
         context = self.dataset_context
         presentation_enabled = presentation and context is not None
         own_figure = ax is None
         ax, panel_ax = presentation_plot_axes(context, ax=ax, presentation=presentation)
         colors = get_theme(theme)
 
-        polygons = [surface.to_polygon() for surface in self.surfaces]
+        polygons = [surface.to_polygon(simplify=0) for surface in model.surfaces]
         labels, facecolors = self._plot_classes()
         if polygons:
             plot_polygon_geometries(
@@ -322,7 +336,13 @@ class Landuse(Object):
             )
             if legend:
                 self._draw_legend(
-                    ax, polygons, labels, facecolors, colors, panel=presentation_enabled
+                    ax,
+                    polygons,
+                    labels,
+                    facecolors,
+                    colors,
+                    crs,
+                    panel=presentation_enabled,
                 )
         else:
             ax.text(
@@ -337,17 +357,19 @@ class Landuse(Object):
                 wrap=True,
             )
 
-        self._set_extent(ax, polygons, colors)
+        xlabel, ylabel, scale_unit = _plot_units(crs)
+        self._set_extent(ax, polygons, colors, crs)
         apply_dtcc_style(
             ax,
             theme=theme,
             equal_aspect=True,
             axis="off" if presentation_enabled else "on",
-            xlabel=None if presentation_enabled else "x (m, EPSG:3006)",
-            ylabel=None if presentation_enabled else "y (m, EPSG:3006)",
+            xlabel=None if presentation_enabled else xlabel,
+            ylabel=None if presentation_enabled else ylabel,
         )
         ax.ticklabel_format(useOffset=False, style="plain")
-        _draw_scale_bar(ax, colors)
+        if scale_unit:
+            _draw_scale_bar(ax, colors, scale_unit)
         ax.set_title(
             title or self._default_title(), color=colors["text"], fontweight=600, pad=10
         )
@@ -405,13 +427,18 @@ class Landuse(Object):
         ]
 
     @staticmethod
-    def _draw_legend(ax, polygons, labels, facecolors, colors, panel):
+    def _draw_legend(ax, polygons, labels, facecolors, colors, crs, panel):
         from matplotlib.patches import Patch
 
+        geod = crs.get_geod() if crs is not None and crs.is_geographic else None
         area = Counter()
         color_of = {}
         for polygon, label, color in zip(polygons, labels, facecolors, strict=True):
-            area[label] += polygon.area
+            area[label] += (
+                _geodesic_area(polygon, geod, crs.axis_info[0].unit_conversion_factor)
+                if geod is not None
+                else polygon.area
+            )
             color_of[label] = color
         total = sum(area.values()) or 1.0
         ranked = area.most_common()
@@ -455,26 +482,46 @@ class Landuse(Object):
         for text in legend.get_texts():
             text.set_color(colors["text"])
 
-    def _set_extent(self, ax, polygons, colors):
+    def _plot_crs(self):
+        from pyproj import CRS
+
+        from ...io.geojson import resolve_source_crs
+
+        geometries = [*self._surface_collections(), *self.surfaces]
+        try:
+            source = resolve_source_crs(self, geometries)
+        except ValueError:
+            return None
+        return CRS.from_user_input(source)
+
+    def _set_extent(self, ax, polygons, colors, crs):
+        extents = [p.bounds for p in polygons if not p.is_empty]
         requested = self.attributes.get("requested_bounds")
         if requested is not None:
             xmin, ymin, xmax, ymax = requested
+            xs = [xmin, xmax, xmax, xmin, xmin]
+            ys = [ymin, ymin, ymax, ymax, ymin]
+            # Urban Atlas records its query bounds in the provider CRS.
+            if "ua_code" in self.attributes and crs is not None and crs != "EPSG:3006":
+                from pyproj import Transformer
+
+                xs, ys = Transformer.from_crs(
+                    "EPSG:3006", crs, always_xy=True
+                ).transform(xs, ys)
+            extents.append((min(xs), min(ys), max(xs), max(ys)))
             ax.plot(
-                [xmin, xmax, xmax, xmin, xmin],
-                [ymin, ymin, ymax, ymax, ymin],
+                xs,
+                ys,
                 color=colors["muted"],
                 linewidth=0.8,
                 linestyle="--",
                 zorder=3,
             )
-        elif polygons:
-            xmin = min(p.bounds[0] for p in polygons)
-            ymin = min(p.bounds[1] for p in polygons)
-            xmax = max(p.bounds[2] for p in polygons)
-            ymax = max(p.bounds[3] for p in polygons)
-        else:
+        if not extents:
             return
-        pad = 0.03 * max(xmax - xmin, ymax - ymin, 1.0)
+        west, south, east, north = zip(*extents, strict=True)
+        xmin, ymin, xmax, ymax = min(west), min(south), max(east), max(north)
+        pad = 0.03 * (max(xmax - xmin, ymax - ymin) or 1.0)
         ax.set_xlim(xmin - pad, xmax + pad)
         ax.set_ylim(ymin - pad, ymax + pad)
 
@@ -493,12 +540,39 @@ class Landuse(Object):
         return "No land use polygons"
 
 
+def _geodesic_area(geometry, geod, radians_per_unit):
+    """Compute ellipsoidal polygon area, subtracting holes regardless of winding."""
+    from dtcc_core.plotting.style import polygon_parts
+
+    def ring_area(ring):
+        xy = np.asarray(ring.coords)[:, :2] * radians_per_unit
+        area, _ = geod.polygon_area_perimeter(xy[:, 0], xy[:, 1], radians=True)
+        return abs(area)
+
+    return sum(
+        ring_area(part.exterior) - sum(ring_area(hole) for hole in part.interiors)
+        for part in polygon_parts(geometry)
+    )
+
+
+def _plot_units(crs):
+    if crs is None or not crs.axis_info:
+        return "x", "y", None
+    unit = crs.axis_info[0].unit_name
+    if crs.is_geographic:
+        return f"longitude ({unit})", f"latitude ({unit})", None
+    if not crs.is_projected:
+        return "x", "y", None
+    unit = "m" if unit == "metre" else unit
+    return f"x ({unit}, {crs.to_string()})", f"y ({unit}, {crs.to_string()})", unit
+
+
 def _share(value: float, total: float) -> str:
     percent = 100 * value / total
     return "<1%" if 0 < percent < 1 else f"{percent:.0f}%"
 
 
-def _draw_scale_bar(ax, colors):
+def _draw_scale_bar(ax, colors, unit):
     xmin, xmax = ax.get_xlim()
     ymin, ymax = ax.get_ylim()
     target = (xmax - xmin) / 5
@@ -509,7 +583,11 @@ def _draw_scale_bar(ax, colors):
     x0 = xmin + 0.04 * (xmax - xmin)
     y0 = ymin + 0.05 * (ymax - ymin)
     ax.plot([x0, x0 + length], [y0, y0], color=colors["text"], linewidth=2, zorder=5)
-    label = f"{length / 1000:g} km" if length >= 1000 else f"{length:g} m"
+    label = (
+        f"{length / 1000:g} km"
+        if unit == "m" and length >= 1000
+        else f"{length:g} {unit}"
+    )
     ax.text(
         x0 + length / 2,
         y0 + 0.012 * (ymax - ymin),

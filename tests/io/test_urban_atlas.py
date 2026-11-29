@@ -1,8 +1,14 @@
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Barrier
+
+import httpx2
 import pytest
-import requests
 from shapely.geometry import box, mapping
 
+from dtcc_core import datasets
 from dtcc_core.datasets.dataset import DatasetUpstreamError
+from dtcc_core.io import Timeout, http_client
 from dtcc_core.io.data import urban_atlas
 from dtcc_core.model import Bounds, Landuse, LanduseClasses
 
@@ -17,20 +23,36 @@ def _feature(code, label, geometry):
     }
 
 
-class FakeResponse:
-    def __init__(self, payload):
-        self._payload = payload
+@pytest.fixture
+def serve(monkeypatch, tmp_path):
+    """Run the shared client against an in-memory EEA endpoint."""
+    monkeypatch.setattr(urban_atlas, "cache_dir", tmp_path)
 
-    def raise_for_status(self):
-        return None
+    def install(handler, **overrides):
+        clients = []
 
-    def json(self):
-        return self._payload
+        def create(**options):
+            assert options["timeout"] == Timeout(
+                connect=urban_atlas.URBAN_ATLAS_CONNECT_TIMEOUT_SECONDS,
+                read=urban_atlas.URBAN_ATLAS_READ_TIMEOUT_SECONDS,
+            )
+            assert options["trust_env"] and options["retries"] == 0
+            client = http_client(**options, **overrides)
+            client._backend._client = httpx2.Client(
+                transport=httpx2.MockTransport(handler)
+            )
+            clients.append(client)
+            return client
+
+        monkeypatch.setattr(urban_atlas, "http_client", create)
+        return clients
+
+    return install
 
 
 @pytest.fixture
-def fake_service(monkeypatch, tmp_path):
-    """Serve two pages of non-road features and one road feature."""
+def fake_service(serve):
+    """Serve three pages of non-road features and one road feature."""
     calls = []
     pages = [
         {
@@ -39,18 +61,22 @@ def fake_service(monkeypatch, tmp_path):
             ],
             "properties": {"exceededTransferLimit": True},
         },
+        {"features": [], "exceededTransferLimit": True},
         {"features": [_feature("14100", "Green urban areas", box(50, 0, 150, 50))]},
     ]
     road = {"features": [_feature("12220", "Other roads", box(-500, 50, 500, 60))]}
 
-    def fake_get(url, params, timeout):
+    def handler(request):
+        params = request.url.params
         calls.append(dict(params))
         if params["where"].endswith("= '12220'"):
-            return FakeResponse(road)
-        return FakeResponse(pages[params["resultOffset"]])
+            return httpx2.Response(200, json=road)
+        offset = int(params["resultOffset"])
+        return httpx2.Response(
+            200, json=pages[offset // urban_atlas.URBAN_ATLAS_PAGE_SIZE]
+        )
 
-    monkeypatch.setattr(urban_atlas.requests, "get", fake_get)
-    monkeypatch.setattr(urban_atlas, "cache_dir", tmp_path)
+    serve(handler)
     return calls
 
 
@@ -65,15 +91,22 @@ def test_download_paginates_clips_and_fetches_road_separately(fake_service):
 
     non_road = [c for c in fake_service if c["where"].endswith("<> '12220'")]
     road = [c for c in fake_service if c["where"].endswith("= '12220'")]
-    assert [c["resultOffset"] for c in non_road] == [0, 1]
+    assert [c["resultOffset"] for c in non_road] == ["0", "1000", "2000"]
     assert "maxAllowableOffset" not in non_road[0]
-    assert road[0]["maxAllowableOffset"] == urban_atlas.URBAN_ATLAS_ROAD_SIMPLIFY_M
-    assert non_road[0]["inSR"] == 3006 and non_road[0]["outSR"] == 3006
+    assert (
+        float(road[0]["maxAllowableOffset"]) == urban_atlas.URBAN_ATLAS_ROAD_SIMPLIFY_M
+    )
+    assert non_road[0]["inSR"] == "3006" and non_road[0]["outSR"] == "3006"
 
 
-def test_download_uses_cache_on_second_call(fake_service):
+def test_download_uses_cache_on_second_call(fake_service, monkeypatch):
     urban_atlas.download_urban_atlas_geodataframe(BOUNDS)
     call_count = len(fake_service)
+    monkeypatch.setattr(
+        urban_atlas,
+        "http_client",
+        lambda **kw: pytest.fail("cache hit opened a client"),
+    )
 
     cached = urban_atlas.download_urban_atlas_geodataframe(BOUNDS)
 
@@ -125,12 +158,9 @@ def test_every_urban_atlas_class_is_mapped():
     assert LanduseClasses.UNKNOWN not in urban_atlas.URBAN_ATLAS_LANDUSE_MAP.values()
 
 
-def test_empty_area_warns(monkeypatch, tmp_path):
+def test_empty_area_warns(monkeypatch, serve):
     warnings = []
-    monkeypatch.setattr(
-        urban_atlas.requests, "get", lambda *a, **k: FakeResponse({"features": []})
-    )
-    monkeypatch.setattr(urban_atlas, "cache_dir", tmp_path)
+    serve(lambda req: httpx2.Response(200, json={"features": []}))
     monkeypatch.setattr(urban_atlas, "warning", warnings.append)
 
     gdf = urban_atlas.download_urban_atlas_geodataframe(BOUNDS)
@@ -139,69 +169,45 @@ def test_empty_area_warns(monkeypatch, tmp_path):
     assert "Functional Urban Areas" in warnings[0]
 
 
-class ErrorResponse(FakeResponse):
-    def __init__(self, status_code):
-        super().__init__({})
-        self.status_code = status_code
-
-    def raise_for_status(self):
-        response = requests.Response()
-        response.status_code = self.status_code
-        raise requests.HTTPError(f"HTTP {self.status_code}", response=response)
-
-
-class BadJsonResponse(FakeResponse):
-    def json(self):
-        raise ValueError("Expecting value")
-
-
-def _raise(exc):
-    def fail(*args, **kwargs):
-        raise exc
-
-    return fail
-
-
 @pytest.mark.parametrize(
-    "get, failure_class, status_code",
+    "reply, failure_class, status_code",
     [
         (
-            lambda *a, **k: FakeResponse({"error": {"code": 500, "message": "boom"}}),
+            httpx2.Response(200, json={"error": {"code": 500, "message": "boom"}}),
             "http_5xx",
             500,
         ),
         (
-            lambda *a, **k: FakeResponse(
-                {"error": {"code": 400, "message": "bad where"}}
-            ),
+            httpx2.Response(200, json={"error": {"code": 400, "message": "bad where"}}),
             "invalid_payload",
             400,
         ),
-        (_raise(requests.exceptions.Timeout("read timed out")), "timeout", None),
-        (_raise(requests.exceptions.ConnectionError("no route")), "connection", None),
-        (lambda *a, **k: ErrorResponse(503), "http_5xx", 503),
-        (lambda *a, **k: ErrorResponse(404), "http_4xx", 404),
-        (lambda *a, **k: BadJsonResponse({}), "invalid_json", None),
+        (httpx2.ReadTimeout("read timed out"), "timeout", None),
+        (httpx2.ConnectError("no route"), "connection", None),
+        (httpx2.Response(503), "http_5xx", 503),
+        (httpx2.Response(404), "http_4xx", 404),
+        (httpx2.Response(200, content=b"bad"), "invalid_json", 200),
         (
-            lambda *a, **k: FakeResponse({"type": "FeatureCollection"}),
+            httpx2.Response(200, json={"type": "FeatureCollection"}),
             "invalid_payload",
             None,
         ),
-        (lambda *a, **k: FakeResponse([]), "invalid_payload", None),
+        (httpx2.Response(200, json=[]), "invalid_payload", None),
         (
-            lambda *a, **k: FakeResponse(
-                {"features": [{"properties": {}, "geometry": {}}]}
+            httpx2.Response(
+                200, json={"features": [{"properties": {}, "geometry": {}}]}
             ),
             "invalid_payload",
             None,
         ),
         (
-            lambda *a, **k: FakeResponse(
-                {
+            httpx2.Response(
+                200,
+                json={
                     "features": [
-                        {**_feature("11100", "X", box(0, 0, 1, 1)), "geometry": None}
+                        {"properties": {"code_2012": "11100"}, "geometry": None}
                     ]
-                }
+                },
             ),
             "invalid_payload",
             None,
@@ -209,11 +215,14 @@ def _raise(exc):
     ],
 )
 def test_upstream_failures_raise_typed_errors_and_are_not_cached(
-    monkeypatch, tmp_path, get, failure_class, status_code
+    serve, tmp_path, reply, failure_class, status_code
 ):
-    monkeypatch.setattr(urban_atlas.requests, "get", get)
-    monkeypatch.setattr(urban_atlas, "cache_dir", tmp_path)
+    def handler(request):
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
 
+    serve(handler)
     with pytest.raises(DatasetUpstreamError) as error:
         urban_atlas.download_urban_atlas_geodataframe(BOUNDS)
 
@@ -223,19 +232,14 @@ def test_upstream_failures_raise_typed_errors_and_are_not_cached(
     assert list(tmp_path.rglob("*.gpkg")) == []
 
 
-def test_paging_stops_after_the_page_limit(monkeypatch, tmp_path):
+def test_paging_stops_after_the_page_limit(monkeypatch, serve):
     monkeypatch.setattr(urban_atlas, "URBAN_ATLAS_MAX_PAGES", 3)
-    monkeypatch.setattr(urban_atlas, "cache_dir", tmp_path)
     page = {
         "features": [_feature("11100", "X", box(0, 0, 1, 1))],
         "exceededTransferLimit": True,
     }
     calls = []
-    monkeypatch.setattr(
-        urban_atlas.requests,
-        "get",
-        lambda *a, **k: calls.append(1) or FakeResponse(page),
-    )
+    serve(lambda req: calls.append(req) or httpx2.Response(200, json=page))
 
     with pytest.raises(DatasetUpstreamError, match="after 3 pages") as error:
         urban_atlas.download_urban_atlas_geodataframe(BOUNDS)
@@ -258,14 +262,11 @@ def test_nearby_bounds_do_not_share_a_cache_entry(fake_service):
     assert second.total_bounds[2] == pytest.approx(100.4)
 
 
-def test_empty_result_round_trips_through_the_cache(monkeypatch, tmp_path):
-    monkeypatch.setattr(
-        urban_atlas.requests, "get", lambda *a, **k: FakeResponse({"features": []})
-    )
-    monkeypatch.setattr(urban_atlas, "cache_dir", tmp_path)
+def test_empty_result_round_trips_through_the_cache(monkeypatch, serve):
+    serve(lambda req: httpx2.Response(200, json={"features": []}))
     urban_atlas.download_urban_atlas_geodataframe(BOUNDS)
     monkeypatch.setattr(
-        urban_atlas.requests, "get", _raise(AssertionError("cache not used"))
+        urban_atlas, "http_client", lambda **kw: pytest.fail("cache not used")
     )
 
     cached = urban_atlas.download_urban_atlas_geodataframe(BOUNDS)
@@ -292,3 +293,71 @@ def test_bounds_accept_four_or_six_values():
 def test_unsupported_year_raises():
     with pytest.raises(ValueError, match="Unsupported Urban Atlas year"):
         urban_atlas.download_urban_atlas_geodataframe(BOUNDS, year=2021)
+
+
+@pytest.mark.parametrize(
+    "geometry",
+    [
+        {"type": "Polygon", "coordinates": [[["bad", "value"]] * 4]},
+        {"type": "Point", "coordinates": [1, 2]},
+        {"type": "MultiPolygon", "coordinates": [[]]},
+    ],
+)
+def test_invalid_road_geometry_discards_the_download(serve, tmp_path, geometry):
+    def handler(request):
+        feature = _feature("11100", "X", box(0, 0, 1, 1))
+        if request.url.params["where"].endswith("= '12220'"):
+            feature["geometry"] = geometry
+        return httpx2.Response(200, json={"features": [feature]})
+
+    serve(handler)
+    with pytest.raises(DatasetUpstreamError) as exc:
+        datasets.urban_atlas(bounds=BOUNDS.tuple, strict_live=True)
+    assert exc.value.failure_class == "invalid_payload"
+    result = datasets.urban_atlas(bounds=BOUNDS.tuple)
+    assert not result.surfaces and result.attributes["partial_result"]
+    assert not list(tmp_path.rglob("*.gpkg"))
+
+
+def test_shared_download_budget_spans_both_queries(serve, tmp_path):
+    payload = b'{"features":[]}'
+    clients = serve(
+        lambda req: httpx2.Response(200, content=payload),
+        max_download_bytes=len(payload),
+    )
+    with pytest.raises(DatasetUpstreamError) as error:
+        urban_atlas.download_urban_atlas_geodataframe(BOUNDS)
+    assert error.value.failure_class == "resource_limit"
+    assert len(clients) == 1 and clients[0].counters.logical_requests == 2
+    assert not list(tmp_path.rglob("*.gpkg"))
+
+
+def test_concurrent_cache_publication(fake_service, monkeypatch):
+    barrier = Barrier(2, timeout=10)
+    replace = urban_atlas.os.replace
+
+    def publish(source, target):
+        barrier.wait()
+        replace(source, target)
+
+    monkeypatch.setattr(urban_atlas.os, "replace", publish)
+    with ThreadPoolExecutor(2) as pool:
+        frames = list(
+            pool.map(urban_atlas.download_urban_atlas_geodataframe, [BOUNDS, BOUNDS])
+        )
+    cached = urban_atlas.download_urban_atlas_geodataframe(BOUNDS)
+    assert all(frame.equals(cached) for frame in frames)
+
+
+def test_failed_refresh_preserves_existing_cache(fake_service, monkeypatch, tmp_path):
+    good = urban_atlas.download_urban_atlas_geodataframe(BOUNDS)
+
+    def fail_write(frame, path, **options):
+        Path(path).write_bytes(b"incomplete")
+        raise OSError("write failed")
+
+    monkeypatch.setattr(type(good), "to_file", fail_write)
+    with pytest.raises(OSError, match="write failed"):
+        urban_atlas.download_urban_atlas_geodataframe(BOUNDS, use_cache=False)
+    assert good.equals(urban_atlas.download_urban_atlas_geodataframe(BOUNDS))
+    assert len(list(tmp_path.rglob("*.gpkg"))) == 1

@@ -5,14 +5,17 @@ from __future__ import annotations
 import hashlib
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
-import requests
+import numpy as np
 import shapely.geometry
+from shapely.errors import ShapelyError
 from shapely.geometry import box
 from shapely.validation import make_valid
 
 from ...model import Bounds, GeometryType, Landuse, LanduseClasses
 from ...model.geometry import MultiSurface, Surface
+from .. import HttpTransportError, Timeout, http_client
 from ..vector_utils import set_geometry_crs
 from .cache import cache_dir
 from .logging import info, warning
@@ -37,7 +40,7 @@ URBAN_ATLAS_ATTRIBUTION = "Generated using European Union's Copernicus Land Moni
 URBAN_ATLAS_PAGE_SIZE = 1000
 # Stops paging if the service keeps reporting more results (a million features).
 URBAN_ATLAS_MAX_PAGES = 1000
-URBAN_ATLAS_CACHE_VERSION = 2
+URBAN_ATLAS_CACHE_VERSION = 3
 # "Other roads" is one polygon per Functional Urban Area (Göteborg: 8,126 ha).
 # Unsimplified bbox queries that include it fail with HTTP 500,
 # so it is fetched separately with server-side simplification.
@@ -128,7 +131,8 @@ def download_urban_atlas_geodataframe(
     The result is in EPSG:3006 with columns ``ua_code``, ``ua_class`` and
     ``fua_name``, one row per polygon piece. Only complete downloads are
     cached, keyed by the exact bounds. Raises :class:`DatasetUpstreamError`
-    as :func:`download_urban_atlas` does.
+    as :func:`download_urban_atlas` does. Both queries share the HTTP client
+    download budget (100 MiB); exceeding it raises a resource_limit error.
     """
     if not HAS_GEOPANDAS:
         raise ImportError("GeoPandas is required to download Urban Atlas data.")
@@ -145,15 +149,23 @@ def download_urban_atlas_geodataframe(
         return gpd.read_file(cache_path)
 
     info(f"Downloading Urban Atlas {year} land use from the EEA service")
-    features = _query_features(
-        bounds, year, f"code_{year} <> '{URBAN_ATLAS_ROAD_CODE}'"
+    timeout = Timeout(
+        connect=URBAN_ATLAS_CONNECT_TIMEOUT_SECONDS,
+        read=URBAN_ATLAS_READ_TIMEOUT_SECONDS,
     )
-    features += _query_features(
-        bounds,
-        year,
-        f"code_{year} = '{URBAN_ATLAS_ROAD_CODE}'",
-        simplify=URBAN_ATLAS_ROAD_SIMPLIFY_M,
-    )
+    with http_client(timeout=timeout, retries=0, trust_env=True) as client:
+        features = _query_features(
+            client, bounds, year, f"code_{year} <> '{URBAN_ATLAS_ROAD_CODE}'"
+        )
+        features.extend(
+            _query_features(
+                client,
+                bounds,
+                year,
+                f"code_{year} = '{URBAN_ATLAS_ROAD_CODE}'",
+                simplify=URBAN_ATLAS_ROAD_SIMPLIFY_M,
+            )
+        )
     gdf = _clip_features(features, bounds, year)
     if len(gdf) == 0:
         warning(
@@ -162,9 +174,10 @@ def download_urban_atlas_geodataframe(
         )
 
     cache_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = cache_path.with_name(cache_path.name + ".part.gpkg")
-    gdf.to_file(tmp_path, layer="urban_atlas", driver="GPKG")
-    os.replace(tmp_path, cache_path)
+    with TemporaryDirectory(dir=cache_path.parent) as tmpdir:
+        tmp_path = Path(tmpdir) / cache_path.name
+        gdf.to_file(tmp_path, layer="urban_atlas", driver="GPKG")
+        os.replace(tmp_path, cache_path)
     return gdf
 
 
@@ -184,17 +197,24 @@ def landuse_from_urban_atlas(gdf, year: int = 2012) -> Landuse:
         fua_names.append(row.fua_name)
     landuse.add_geometry(surfaces, GeometryType.MULTISURFACE)
     set_geometry_crs(landuse, "EPSG:3006")
-    doi = URBAN_ATLAS_DOI.get(year, "")
     landuse.attributes = {
         "ua_code": codes,
         "ua_class": classes,
         "fua_name": fua_names,
+        **source_metadata(year),
+    }
+    return landuse
+
+
+def source_metadata(year: int) -> dict:
+    """Return the provenance shared by the model and vector exports."""
+    doi = URBAN_ATLAS_DOI.get(year, "")
+    return {
         "year": year,
         "source": f"Copernicus Urban Atlas {year}",
         "doi": doi,
         "attribution": URBAN_ATLAS_ATTRIBUTION.format(doi=doi),
     }
-    return landuse
 
 
 def _upstream_error(
@@ -213,10 +233,8 @@ def _upstream_error(
 
 
 def _query_features(
-    bounds: Bounds, year: int, where: str, simplify: float | None = None
+    client, bounds: Bounds, year: int, where: str, simplify: float | None = None
 ):
-    from ...datasets.dataset import DatasetDescriptor
-
     url = URBAN_ATLAS_SERVICE_URL.format(year=year)
     params = {
         "geometry": ",".join(str(v) for v in bounds.tuple),
@@ -234,34 +252,35 @@ def _query_features(
         params["maxAllowableOffset"] = simplify
 
     features = []
-    for _ in range(URBAN_ATLAS_MAX_PAGES):
-        params["resultOffset"] = len(features)
+    for page_index in range(URBAN_ATLAS_MAX_PAGES):
+        params["resultOffset"] = page_index * URBAN_ATLAS_PAGE_SIZE
         try:
-            response = requests.get(
-                url,
-                params=params,
-                timeout=(
-                    URBAN_ATLAS_CONNECT_TIMEOUT_SECONDS,
-                    URBAN_ATLAS_READ_TIMEOUT_SECONDS,
-                ),
+            payload = client.json(url, params=params)
+        except HttpTransportError as exc:
+            kind = {"certificate": "tls", "decoding": "invalid_json"}.get(
+                exc.kind, exc.kind
             )
-            response.raise_for_status()
-        except requests.exceptions.RequestException as exc:
-            raise DatasetDescriptor.build_upstream_error(
-                "urban_atlas", "query_features", url, exc
-            ) from exc
-        try:
-            payload = response.json()
-        except ValueError as exc:
-            raise _upstream_error(
-                year, url, "invalid_json", f"invalid JSON: {exc}"
-            ) from exc
+            if kind == "http_status":
+                if 400 <= exc.status < 500:
+                    kind = "http_4xx"
+                elif 500 <= exc.status < 600:
+                    kind = "http_5xx"
+            raise _upstream_error(year, url, kind, str(exc), exc.status) from exc
         page = _checked_page(payload, year, url)
         features.extend(page)
-        exceeded = payload.get("exceededTransferLimit") or (
-            payload.get("properties") or {}
-        ).get("exceededTransferLimit")
-        if not exceeded or not page:
+        properties = payload.get("properties", {})
+        if not isinstance(properties, dict):
+            raise _upstream_error(
+                year, url, "invalid_payload", "invalid collection properties"
+            )
+        exceeded = payload.get(
+            "exceededTransferLimit", properties.get("exceededTransferLimit", False)
+        )
+        if not isinstance(exceeded, bool):
+            raise _upstream_error(
+                year, url, "invalid_payload", "invalid exceededTransferLimit flag"
+            )
+        if not exceeded:
             return features
     raise _upstream_error(
         year,
@@ -311,12 +330,24 @@ def _checked_page(payload, year: int, url: str) -> list:
 def _clip_features(features, bounds: Bounds, year: int):
     area = box(*bounds.tuple)
     rows = []
-    for feature in features:
-        props = feature.get("properties") or {}
-        geometry = feature.get("geometry")
-        if not geometry:
-            continue
-        clipped = make_valid(shapely.geometry.shape(geometry)).intersection(area)
+    for index, feature in enumerate(features):
+        props = feature["properties"]
+        try:
+            clipped = _clip_polygon(feature["geometry"], area)
+        except (
+            TypeError,
+            ValueError,
+            KeyError,
+            IndexError,
+            OverflowError,
+            ShapelyError,
+        ) as exc:
+            raise _upstream_error(
+                year,
+                URBAN_ATLAS_SERVICE_URL.format(year=year),
+                "invalid_payload",
+                f"feature {index} has invalid geometry: {exc}",
+            ) from exc
         for piece in getattr(clipped, "geoms", [clipped]):
             if piece.geom_type != "Polygon" or piece.area < _MIN_PIECE_AREA_M2:
                 continue
@@ -329,6 +360,34 @@ def _clip_features(features, bounds: Bounds, year: int):
                 }
             )
     return gpd.GeoDataFrame(rows, columns=URBAN_ATLAS_COLUMNS, crs="EPSG:3006")
+
+
+def _clip_polygon(geometry, area):
+    """Validate polygon rings before topology repair and intersection."""
+    if not isinstance(geometry, dict) or geometry.get("type") not in (
+        "Polygon",
+        "MultiPolygon",
+    ):
+        raise ValueError("expected a Polygon or MultiPolygon")
+    coordinates = geometry["coordinates"]
+    polygons = [coordinates] if geometry["type"] == "Polygon" else coordinates
+    if not polygons:
+        raise ValueError("empty polygon geometry")
+    for rings in polygons:
+        if not rings:
+            raise ValueError("polygon has no exterior ring")
+        for ring in rings:
+            points = np.asarray(ring)
+            if (
+                points.ndim != 2
+                or len(points) < 4
+                or points.shape[1] not in (2, 3)
+                or points.dtype.kind not in "iuf"
+                or not np.isfinite(points).all()
+                or not np.array_equal(points[0], points[-1])
+            ):
+                raise ValueError("expected a finite, closed polygon ring")
+    return make_valid(shapely.geometry.shape(geometry)).intersection(area)
 
 
 def empty_urban_atlas_geodataframe():

@@ -1,6 +1,8 @@
 import importlib
+import json
 
 import geopandas as gpd
+import pyogrio
 import pytest
 from pydantic import ValidationError
 from shapely.geometry import box
@@ -49,18 +51,35 @@ def test_urban_atlas_dataset_returns_landuse(monkeypatch):
     assert calls[0][1] == 2012
 
 
-def test_urban_atlas_dataset_exports_gpkg(monkeypatch, tmp_path):
+@pytest.mark.parametrize("empty", [False, True])
+def test_urban_atlas_public_vector_exports(monkeypatch, tmp_path, empty):
+    bounds = (319000, 6399000, 319100, 6399100)
+    frame = _gdf()
+    frame.geometry = [box(*bounds)]
+    if empty:
+        frame = frame.iloc[:0]
     monkeypatch.setattr(
         urban_atlas,
         "download_urban_atlas_geodataframe",
-        lambda bounds, year=2012: _gdf(),
+        lambda bounds, year=2012, use_cache=True: frame,
     )
-
-    payload = datasets.urban_atlas(bounds=(0.0, 0.0, 2.0, 1.0), format="gpkg")
-    path = tmp_path / "ua.gpkg"
-    path.write_bytes(payload)
-
-    assert gpd.read_file(path)["ua_code"].tolist() == ["14100"]
+    model = datasets.urban_atlas(bounds=bounds)
+    data = json.loads(datasets.urban_atlas(bounds=bounds, format="geojson"))
+    assert data == model.to_geojson(crs="EPSG:4326")
+    assert "crs" not in data
+    if not empty:
+        x, y = data["features"][0]["geometry"]["coordinates"][0][0]
+        assert 11 < x < 13 and 57 < y < 59
+    assert data["metadata"]["doi"] in data["metadata"]["attribution"]
+    path = tmp_path / "urban_atlas.gpkg"
+    path.write_bytes(datasets.urban_atlas(bounds=bounds, format="gpkg"))
+    info = pyogrio.read_info(path, layer="urban_atlas")
+    assert info["crs"] == "EPSG:3006"
+    for key in ("partial_result", "upstream_error_count", "upstream_errors"):
+        assert json.loads(info["layer_metadata"][key]) == data["metadata"][key]
+    for key in ("doi", "attribution", "source", "year"):
+        assert info["layer_metadata"][key] == str(data["metadata"][key])
+    assert gpd.read_file(path)["ua_code"].tolist() == frame["ua_code"].tolist()
 
 
 def test_urban_atlas_dataset_protobuf(monkeypatch):
@@ -148,3 +167,24 @@ def test_successful_result_is_not_partial(monkeypatch):
 def test_urban_atlas_rejects_unsupported_year():
     with pytest.raises(ValidationError, match="year"):
         datasets.urban_atlas(bounds=(0.0, 0.0, 2.0, 1.0), year=2021)
+
+
+def test_failed_gpkg_records_the_same_health_as_geojson(monkeypatch, tmp_path):
+    monkeypatch.setattr(urban_atlas, "download_urban_atlas_geodataframe", _failing)
+    bounds = (319000, 6399000, 319100, 6399100)
+    path = tmp_path / "failed.gpkg"
+    path.write_bytes(datasets.urban_atlas(bounds=bounds, format="gpkg"))
+    info = pyogrio.read_info(path, layer="urban_atlas")
+    tags = info["layer_metadata"]
+    assert info["features"] == 0
+    assert json.loads(tags["partial_result"]) is True
+    assert json.loads(tags["upstream_error_count"]) == 1
+    errors = json.loads(tags["upstream_errors"])
+    assert (
+        errors
+        == json.loads(datasets.urban_atlas(bounds=bounds, format="geojson"))[
+            "metadata"
+        ]["upstream_errors"]
+    )
+    assert errors[0]["failure_class"] == "timeout"
+    assert tags["doi"] in tags["attribution"]

@@ -1,3 +1,4 @@
+import json
 import tempfile
 from pathlib import Path
 from typing import Literal
@@ -8,7 +9,12 @@ import dtcc_core
 from dtcc_core.model import Landuse
 
 from ..common import warning
-from .dataset import DatasetBaseArgs, DatasetDescriptor, DatasetUpstreamError
+from .dataset import (
+    DatasetBaseArgs,
+    DatasetDescriptor,
+    DatasetUpstreamError,
+    geojson_bytes,
+)
 from .providers import provider_entry
 
 
@@ -24,7 +30,7 @@ class UrbanAtlasArgs(DatasetBaseArgs):
     )
     format: Literal["pb", "geojson", "gpkg"] | None = Field(
         None,
-        description="Output format (pb for protobuf bytes, geojson/gpkg for vector bytes)",
+        description="Output bytes: protobuf, WGS84 GeoJSON or EPSG:3006 GeoPackage.",
     )
 
 
@@ -175,15 +181,18 @@ class UrbanAtlasDataset(DatasetDescriptor):
         bounds = self.parse_bounds(args.bounds)
         urban_atlas = dtcc_core.io.data.urban_atlas
         errors: list[DatasetUpstreamError] = []
-        if args.format in ("geojson", "gpkg"):
+        if args.format == "gpkg":
             try:
                 gdf = urban_atlas.download_urban_atlas_geodataframe(
                     bounds=bounds, year=args.year
                 )
             except DatasetUpstreamError as exc:
                 self._degrade(exc, args)
+                errors.append(exc)
                 gdf = urban_atlas.empty_urban_atlas_geodataframe()
-            return self._export_gdf_to_bytes(gdf, args.format)
+            metadata = urban_atlas.source_metadata(args.year)
+            self.apply_result_health_metadata(metadata, upstream_errors=errors)
+            return self._gpkg_bytes(gdf, metadata)
 
         try:
             landuse: Landuse = dtcc_core.io.data.download_urban_atlas(
@@ -199,6 +208,8 @@ class UrbanAtlasDataset(DatasetDescriptor):
         self.apply_result_health_metadata(landuse.attributes, upstream_errors=errors)
         if args.format == "pb":
             return landuse.to_proto().SerializeToString()
+        if args.format == "geojson":
+            return geojson_bytes(landuse)
         return landuse
 
     @staticmethod
@@ -212,14 +223,18 @@ class UrbanAtlasDataset(DatasetDescriptor):
         )
 
     @staticmethod
-    def _export_gdf_to_bytes(gdf, format: str) -> bytes:
+    def _gpkg_bytes(gdf, metadata) -> bytes:
         with tempfile.TemporaryDirectory() as tmpdir:
-            if format == "geojson":
-                path = Path(tmpdir) / "urban_atlas.geojson"
-                gdf.to_file(path, driver="GeoJSON")
-            else:
-                path = Path(tmpdir) / "urban_atlas.gpkg"
-                gdf.to_file(path, layer="urban_atlas", driver="GPKG")
+            path = Path(tmpdir) / "urban_atlas.gpkg"
+            gdf.to_file(
+                path,
+                layer="urban_atlas",
+                driver="GPKG",
+                metadata={
+                    key: value if isinstance(value, str) else json.dumps(value)
+                    for key, value in metadata.items()
+                },
+            )
             return path.read_bytes()
 
 
