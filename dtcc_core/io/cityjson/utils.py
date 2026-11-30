@@ -217,14 +217,7 @@ def build_geometry(geometry, vertices):
         if not isinstance(semantics, dict) or set(semantics) != {"surfaces", "values"}:
             raise ValueError("CityJSON Solid semantics requires surfaces and values")
         values = semantics["values"]
-        if (
-            not isinstance(values, list)
-            or len(values) != len(shells)
-            or any(
-                not isinstance(v, list) or len(v) != len(shell)
-                for v, shell in zip(values, shells)
-            )
-        ):
+        if not _solid_values_match_shells(values, shells):
             raise ValueError(
                 "CityJSON Solid semantic assignments must match each shell"
             )
@@ -353,6 +346,20 @@ def build_dtcc_building(cj_obj, uuid, cj_building, verts, parent_city, lod=2):
     return building
 
 
+def _solid_values_match_shells(values, shells):
+    """Return whether Solid semantic ``values`` hold one list per shell,
+    each as long as its shell, as CityJSON requires."""
+    return (
+        isinstance(values, list)
+        and isinstance(shells, list)
+        and len(values) == len(shells)
+        and all(
+            isinstance(v, list) and isinstance(shell, list) and len(v) == len(shell)
+            for v, shell in zip(values, shells)
+        )
+    )
+
+
 def _polygons(geometry):
     """Return the polygons of a surface or Solid geometry in assignment order."""
     boundaries = geometry.get("boundaries")
@@ -386,6 +393,9 @@ def _is_blanket_wall_labelling(geometry, vertices):
     try:
         polygons = _polygons(geometry)
         if geometry.get("type") == "Solid":
+            # Malformed nesting is left to build_geometry, which rejects it.
+            if not _solid_values_match_shells(values, geometry.get("boundaries")):
+                return False
             values = [value for shell in values for value in shell]
         if len(values) != len(polygons) or sorted(
             value if type(value) is int else -1 for value in values

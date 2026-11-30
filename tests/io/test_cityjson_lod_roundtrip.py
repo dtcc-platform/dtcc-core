@@ -359,6 +359,45 @@ def test_previous_writer_solid_wall_labels_load_without_regions():
     assert load(document).buildings[0].lod2.regions == []
 
 
+def _solid_with_blanket_labels():
+    building = building_from_footprint(BASE, 10, id="b")
+    lod1 = building.lod1
+    solid = Solid(surfaces=lod1.surfaces, shells=[np.arange(len(lod1.surfaces))])
+    building.add_geometry(solid, GeometryType.LOD2)
+    document = to_cityjson(_city(building), config=_WALL_LABELS)
+    return document, document["CityObjects"]["b"]["geometry"][-1]
+
+
+@pytest.mark.parametrize(
+    "kind", ["empty_first_list", "split_one_shell", "lists_unlike_two_shells"]
+)
+def test_solid_wall_labels_must_match_each_shell(kind):
+    document, solid = _solid_with_blanket_labels()
+    [shell] = solid["boundaries"]
+    count = len(shell)
+    labels = list(range(count))
+    if kind == "empty_first_list":
+        solid["semantics"]["values"] = [[], labels]
+    elif kind == "split_one_shell":
+        solid["semantics"]["values"] = [labels[:2], labels[2:]]
+    else:
+        # Two shells of 3 faces each, with label lists of 2 and 4: as many
+        # lists as shells and as many labels as faces, but grouped wrongly.
+        solid["boundaries"] = [shell[:3], shell[3:]]
+        solid["semantics"]["values"] = [labels[:2], labels[2:]]
+    flattened = [value for values in solid["semantics"]["values"] for value in values]
+    assert flattened == labels
+
+    with pytest.raises(ValueError, match="must match each shell"):
+        load(document)
+
+
+def test_solid_wall_labels_matching_each_shell_still_load_without_regions():
+    document, solid = _solid_with_blanket_labels()
+    assert solid["semantics"]["values"] == [list(range(len(solid["boundaries"][0])))]
+    assert load(document).buildings[0].lod2.regions == []
+
+
 @pytest.mark.parametrize(
     "semantics",
     [
