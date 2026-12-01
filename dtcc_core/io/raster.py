@@ -299,7 +299,8 @@ def write_georeferenced_tif(raster, path, *, unit=None, description=None):
 
     The file carries the CRS, geotransform, every band and the nodata value
     (NaN only for floating data); ``unit`` and ``description`` are set on every
-    band when given.
+    band when given. Band 4 of a uint8 four-band raster is labelled alpha, as
+    the PNG artifact reads it as RGBA; no band of any other raster is.
     """
     nodata = raster.nodata
     profile = dict(
@@ -315,7 +316,8 @@ def write_georeferenced_tif(raster, path, *, unit=None, description=None):
     if not np.isnan(nodata) or raster.data.dtype.kind == "f":
         profile["nodata"] = nodata
     if raster.channels > 1:
-        profile["alpha"] = "UNSPECIFIED"
+        rgba = raster.data.dtype == np.uint8 and raster.channels == 4
+        profile["alpha"] = "YES" if rgba else "UNSPECIFIED"
     with rasterio.open(path, "w", **profile) as dst:
         if raster.channels == 1:
             dst.write(raster.data.reshape(raster.height, raster.width), 1)
