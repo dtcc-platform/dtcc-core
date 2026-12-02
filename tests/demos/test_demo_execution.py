@@ -69,6 +69,16 @@ def test_demo_executes_cleanly(demo_name, preview_without_windows):
             loaded = load_city(preview_without_windows / "output/city.city.json")
             assert len(loaded.buildings) == len(buildings)
             assert sum(b.lod2 is not None for b in loaded.buildings) == len(lod2)
+    elif demo_name == "car_travel_time.py":
+        roads = result["roads"]
+        indices, seconds = result["destination_indices"], result["seconds"]
+        assert len(roads.edges) > 0 and "osm_way_id" in roads.attributes
+        assert len(indices) == len(seconds) == len(result["starts"])
+        assert np.any(indices >= 0)
+        np.testing.assert_array_equal(np.isfinite(seconds), indices >= 0)
+        assert len(result["ax"].collections) == 1 + len(indices) + len(
+            result["destinations"]
+        )
     elif demo_name == "build_cityjson_surface_mesh.py":
         mesh = result["mesh"]
         assert len(mesh.faces) and np.isfinite(mesh.vertices).all()

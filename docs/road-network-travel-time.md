@@ -7,6 +7,20 @@ second contains estimated travel times in seconds. A start without a reachable
 destination has index `-1` and time `inf`. Equal computed times favor the first
 destination in input order.
 
+## Run the Gothenburg demo
+
+From the repository root, run:
+
+```bash
+uv run python demos/car_travel_time.py
+```
+
+The [demo](../demos/car_travel_time.py) loads driveable OpenStreetMap roads
+around Chalmers Johanneberg and plots the fastest destination and travel time
+in minutes beside each start. Edit `starts` and `destinations` in the script to
+try other points. The demo needs internet access to download an uncached road
+extract.
+
 ## Run an offline example
 
 Run this Python example from the repository root with `uv run python`. The road
