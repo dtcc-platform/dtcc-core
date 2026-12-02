@@ -613,12 +613,40 @@ def test_xdmf_bytes_request_is_rejected_before_building(monkeypatch, entry):
     build.assert_not_called()
 
 
-def test_xdmf_export_rejects_a_path_without_the_xdmf_suffix(monkeypatch, tmp_path):
+def test_any_dataset_rejects_a_multi_file_bytes_request_before_building():
+    from dtcc_core.datasets import DatasetBaseArgs, DatasetDescriptor
+
+    class _XdmfArgs(DatasetBaseArgs):
+        format: str | None = None
+
+    built = []
+
+    class _XdmfDataset(DatasetDescriptor, register=False):
+        name = "xdmf_fixture"
+        ArgsModel = _XdmfArgs
+        multi_file_formats = ("xdmf",)
+
+        def build(self, args):
+            built.append(args)
+            return b"<Xdmf/>"
+
+    dataset = _XdmfDataset()
+
+    with pytest.raises(ValueError, match="more than one file.*export\\(path\\)"):
+        dataset(bounds=[0, 0, 10, 10], format="XDMF")
+
+    assert built == []
+
+
+@pytest.mark.parametrize("filename", ["mesh.dat", "mesh.XDMF"])
+def test_xdmf_export_rejects_a_path_without_the_xdmf_suffix(
+    monkeypatch, tmp_path, filename
+):
     dataset = CityVolumeMeshDataset()
     build = _patch_volume_mesh_build(monkeypatch, dataset, _single_tet_mesh())
 
     with pytest.raises(ValueError, match="must end in .xdmf"):
-        dataset.export(tmp_path / "mesh.dat", format="xdmf", bounds=[0, 0, 10, 10])
+        dataset.export(tmp_path / filename, format="xdmf", bounds=[0, 0, 10, 10])
 
     build.assert_not_called()
     assert list(tmp_path.iterdir()) == []

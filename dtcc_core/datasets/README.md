@@ -105,8 +105,8 @@ This keeps the Python API ergonomic while giving Atlas and service wrappers a
 download-oriented path.
 
 Important: `DatasetDescriptor.export_to_bytes()` is a single-file helper, so
-a dataset call with a multi-file format such as `xdmf` raises instead of
-returning bytes. `dataset.export(path)` writes a multi-file format with its
+a dataset call with a format listed in `multi_file_formats`, such as `xdmf`,
+raises before building instead of returning bytes. `dataset.export(path)` writes a multi-file format with its
 companion files next to `path` and lists them all in the result's `files`.
 Services should run the dataset without `format`, call `.save()` in a
 temporary directory, and package every generated file, or use `export()`.

@@ -274,6 +274,7 @@ class DatasetDescriptor(ABC):
 
     def __call__(self, **kwargs):
         args = self.validate(kwargs)
+        self._reject_multi_file_bytes_format(getattr(args, "format", None))
         result = self.build(args)
         result = self.prepare_result(result, args)
         context = self._context_for_result(result, args)
@@ -854,7 +855,7 @@ class DatasetDescriptor(ABC):
         args = self.validate(request_kwargs)
         if self._is_multi_file_format(output_format):
             extension = self.format_extension(output_format)
-            if output_path.suffix.lower() != f".{extension}":
+            if output_path.suffix != f".{extension}":
                 raise ValueError(
                     f"Format {output_format!r} writes companion files that the "
                     f"main file refers to by name, so the path must end in "
