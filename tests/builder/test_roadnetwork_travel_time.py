@@ -13,12 +13,14 @@ def test_car_travel_time_prefers_faster_road_and_reports_unreachable():
         attributes={"maxspeed_kmh": [15, 100, 50]},
     )
     destinations = [(0, 300), (1000, 0)]
-    indices, seconds = roads.car_travel_time(
-        [(0, 5), (1000, 30), (100, 1000)], destinations
+    indices, seconds, paths = roads.car_travel_time(
+        [(0, 5), (1000, 30), (100, 1000)], destinations, return_paths=True
     )
 
     np.testing.assert_array_equal(indices, [1, 1, -1])
     np.testing.assert_allclose(seconds, [37.2, 0, np.inf])
+    np.testing.assert_allclose(paths[0], [[[0, 5], [0, 0]], [[0, 0], [1000, 0]]])
+    assert paths[1:] == [(), None]
     near_indices, near_seconds = car_travel_time(roads, [(0, 5)], destinations[:1])
     np.testing.assert_array_equal(near_indices, [0])
     np.testing.assert_allclose(near_seconds, [70.8])
@@ -46,10 +48,18 @@ def test_car_travel_time_on_parts_of_one_way_edges(tags, expected):
         edges=np.array([[0, 1]]),
         attributes={"maxspeed_kmh": [36], **tags},
     )
-    indices, seconds = roads.car_travel_time([(200, 4), (800, -4)], [(500, 3)])
+    starts = [(200, 4), (800, -4)]
+    indices, seconds, paths = roads.car_travel_time(
+        starts, [(500, 3)], return_paths=True
+    )
 
     np.testing.assert_array_equal(indices, np.where(np.isfinite(expected), 0, -1))
     np.testing.assert_allclose(seconds, expected)
+    for (x, _), path, time in zip(starts, paths, expected, strict=True):
+        if np.isfinite(time):
+            np.testing.assert_allclose(path, [[[x, 0], [500, 0]]])
+        else:
+            assert path is None
 
 
 @pytest.mark.parametrize("stored_length, expected", [(600, 22), (None, 11)])
@@ -65,11 +75,15 @@ def test_car_travel_time_uses_full_polyline_and_stored_length(stored_length, exp
         MultiLineString(linestrings=[line]), GeometryType.MULTILINESTRING
     )
 
-    indices, seconds = roads.car_travel_time(
-        [(1, 30, 200), (1, 30, 0)], [(40, 102)], max_snap_distance_m=2
+    indices, seconds, paths = roads.car_travel_time(
+        [(1, 30, 200), (1, 30, 0)],
+        [(40, 102)],
+        max_snap_distance_m=2,
+        return_paths=True,
     )
     np.testing.assert_array_equal(indices, [0, 0])
     np.testing.assert_allclose(seconds, [expected, expected])
+    np.testing.assert_allclose(paths, [[[[0, 30], [0, 100], [40, 100]]]] * 2)
 
 
 @pytest.mark.parametrize(
@@ -172,14 +186,43 @@ def test_car_travel_time_preserves_parallel_edges_and_directed_paths():
     roads = RoadNetwork(
         vertices=np.array([[0, 0], [100, 0], [200, 0]]),
         edges=np.array([[0, 1], [0, 1], [1, 2]]),
+        length=np.array([100, 100, 100]),
         attributes={"maxspeed_kmh": [18, 72, 36], "oneway": [False, True, False]},
     )
-    end, seconds = roads.car_travel_time([(0, 0)], [(200, 0)])
+    geometries = MultiLineString(
+        linestrings=[
+            LineString(vertices=np.array([[0, 0], [100, 0]])),
+            LineString(vertices=np.array([[0, 0], [50, 25], [100, 0]])),
+            LineString(vertices=np.array([[100, 0], [200, 0]])),
+        ]
+    )
+    roads.add_geometry(geometries, GeometryType.MULTILINESTRING)
+    end, seconds, paths = roads.car_travel_time([(0, 0)], [(200, 0)], return_paths=True)
     np.testing.assert_array_equal(end, [0])
     np.testing.assert_allclose(seconds, [15])
-    end, seconds = roads.car_travel_time([(200, 0)], [(0, 0)])
+    np.testing.assert_allclose(paths[0][0], [[0, 0], [50, 25], [100, 0]])
+    np.testing.assert_allclose(paths[0][1], [[100, 0], [200, 0]])
+
+    end, seconds, paths = roads.car_travel_time([(200, 0)], [(0, 0)], return_paths=True)
     np.testing.assert_array_equal(end, [0])
     np.testing.assert_allclose(seconds, [30])
+    np.testing.assert_allclose(paths[0], [[[200, 0], [100, 0]], [[100, 0], [0, 0]]])
+
+
+def test_car_travel_time_paths_follow_tie_winner_through_zero_cost_edges():
+    roads = RoadNetwork(
+        vertices=np.array([[0, 0], [100, 100], [200, 0]]),
+        edges=np.array([[0, 1], [1, 2], [2, 0]]),
+        length=np.array([0, 0, 0]),
+        attributes={"oneway": [True, True, True]},
+    )
+    indices, seconds, paths = roads.car_travel_time(
+        [(0, 0)], [(200, 0), (0, 0)], return_paths=True
+    )
+
+    np.testing.assert_array_equal(indices, [0])
+    np.testing.assert_allclose(seconds, [0])
+    np.testing.assert_allclose(paths[0], [[[0, 0], [100, 100]], [[100, 100], [200, 0]]])
 
 
 @pytest.mark.filterwarnings("error::RuntimeWarning")
@@ -188,11 +231,13 @@ def test_car_travel_time_accepts_a_zero_length_edge():
         vertices=np.array([[0, 0], [0, 0], [100, 0]]),
         edges=np.array([[0, 1], [1, 2]]),
     )
-    indices, seconds = roads.car_travel_time(
-        [(0, 0), (50, 0.1)], [(100, 0)], max_snap_distance_m=0
+    indices, seconds, paths = roads.car_travel_time(
+        [(0, 0), (50, 0.1)], [(100, 0)], max_snap_distance_m=0, return_paths=True
     )
     np.testing.assert_array_equal(indices, [0, -1])
     np.testing.assert_allclose(seconds, [7.2, np.inf])
+    np.testing.assert_array_equal(paths[0], [[[0, 0], [0, 0]], [[0, 0], [100, 0]]])
+    assert paths[1] is None
 
 
 def test_car_travel_time_breaks_destination_ties_by_input_order():
@@ -226,6 +271,8 @@ def test_car_travel_time_empty_inputs_and_no_driveable_edges():
     np.testing.assert_array_equal(indices, [-1])
     np.testing.assert_allclose(seconds, [np.inf])
     assert all(len(array) == 0 for array in roads.car_travel_time([], [(100, 0)]))
+    assert roads.car_travel_time([], [(100, 0)], return_paths=True)[2] == []
+    assert roads.car_travel_time([(0, 0)], [], return_paths=True)[2] == [None]
 
 
 def test_car_travel_time_requires_a_metric_coordinate_frame():

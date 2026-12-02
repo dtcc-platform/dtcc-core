@@ -15,6 +15,7 @@ _SPEED = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*(mph|km/h|kmh|kph)?")
 _FORWARD = {"yes", "true", "1", "1.0"}
 _REVERSE = {"-1", "-1.0", "reverse"}
 _BOTH = {"no", "false", "0", "0.0"}
+_Path = tuple[np.ndarray, ...]
 
 
 @register_model_method
@@ -25,7 +26,8 @@ def car_travel_time(
     *,
     default_speed_kmh: float = 50.0,
     max_snap_distance_m: float | None = None,
-) -> tuple[np.ndarray, np.ndarray]:
+    return_paths: bool = False,
+) -> tuple[np.ndarray, np.ndarray] | tuple[np.ndarray, np.ndarray, list[_Path | None]]:
     """Find the fastest reachable destination for each start in a RoadNetwork.
 
     Parameters
@@ -46,13 +48,20 @@ def car_travel_time(
         edge's length travelled and inversely proportional to its speed.
     max_snap_distance_m : float or None, default None
         Maximum distance to a driveable edge. Points farther away are excluded.
+    return_paths : bool, default False
+        Also return the selected road path for each start.
 
     Returns
     -------
-    destination_indices, travel_times_s : tuple of np.ndarray
+    destination_indices, travel_times_s : np.ndarray
         Zero-based indices into ``destinations`` and travel times in seconds,
         both in start order. Unreachable starts have index -1 and time inf.
         Equal computed travel times use the lowest destination index.
+    paths : list of tuple of np.ndarray or None
+        Third result when ``return_paths=True``, in start order. Each path is
+        a tuple of ``(n, 2)`` XY polylines in driving order, trimmed to the
+        portions used. An empty tuple means the start and selected destination
+        share a snapped node. An unreachable start has no path (``None``).
 
     Notes
     -----
@@ -75,7 +84,8 @@ def car_travel_time(
     vertices, edges, lengths = _road_arrays(roads)
     selected = _drive_edges(roads, len(edges))
     if not len(selected) or not len(starts) or not len(destinations):
-        return np.full(len(starts), -1, dtype=np.intp), np.full(len(starts), np.inf)
+        results = np.full(len(starts), -1, dtype=np.intp), np.full(len(starts), np.inf)
+        return (*results, [None] * len(starts)) if return_paths else results
 
     line_models = roads.linestrings
     if len(line_models) == len(edges):
@@ -98,21 +108,29 @@ def car_travel_time(
     points = np.concatenate((starts, destinations))
     projections = _snap_points(lines, edges, points, max_snap_distance_m)
     predecessors, snapped_nodes = _reversed_graph(
-        len(vertices), edges, times, directions, len(points), projections
+        len(vertices), edges, times, directions, len(points), projections, return_paths
     )
-    best_targets, best_times = _fastest_destinations(
-        predecessors, snapped_nodes[len(starts) :]
+    best_targets, best_times, next_steps = _fastest_destinations(
+        predecessors, snapped_nodes[len(starts) :], return_paths
     )
-    results = [
+    solutions = [
         min(
-            ((best_times[node], best_targets[node]) for node in nodes),
-            default=(np.inf, -1),
+            ((best_times[node], best_targets[node], node) for node in nodes),
+            default=(np.inf, -1, -1),
         )
         for nodes in snapped_nodes[: len(starts)]
     ]
-    return np.array([target for _, target in results], dtype=np.intp), np.array(
-        [time for time, _ in results]
+    results = (
+        np.array([target for _, target, _ in solutions], dtype=np.intp),
+        np.array([time for time, _, _ in solutions]),
     )
+    if next_steps is None:
+        return results
+    paths = [
+        _path_coordinates(lines, next_steps, node) if target >= 0 else None
+        for _, target, node in solutions
+    ]
+    return (*results, paths)
 
 
 def _xy(points, name):
@@ -307,7 +325,9 @@ def _coincident_edge_peers(lines, edges, nearest_edges):
     return peers
 
 
-def _reversed_graph(vertex_count, edges, times, directions, point_count, projections):
+def _reversed_graph(
+    vertex_count, edges, times, directions, point_count, projections, return_paths
+):
     predecessors = [[] for _ in range(vertex_count)]
     nodes = [[] for _ in range(point_count)]
     cuts = defaultdict(list)
@@ -318,39 +338,39 @@ def _reversed_graph(vertex_count, edges, times, directions, point_count, project
         zip(edges, times, directions, strict=True)
     ):
         last_offset, last_node = 0.0, start
-        for offset, point in sorted(cuts.get(edge, ())):
-            if offset == 1:
-                nodes[point].append(end)
-                continue
+        for offset, point in chain(sorted(cuts.get(edge, ())), ((1.0, None),)):
             if offset > last_offset:
-                node = len(predecessors)
-                predecessors.append([])
+                node = end if offset == 1 else len(predecessors)
+                if offset < 1:
+                    predecessors.append([])
+                piece = (edge, last_offset, offset) if return_paths else None
                 _add_predecessors(
                     predecessors,
                     last_node,
                     node,
                     (offset - last_offset) * time,
                     direction,
+                    piece,
                 )
                 last_offset, last_node = offset, node
-            nodes[point].append(last_node)
-        _add_predecessors(
-            predecessors, last_node, end, (1 - last_offset) * time, direction
-        )
+            if point is not None:
+                nodes[point].append(last_node)
     return predecessors, nodes
 
 
-def _add_predecessors(predecessors, start, end, time, direction):
+def _add_predecessors(predecessors, start, end, time, direction, piece):
     if direction >= 0:
-        predecessors[end].append((start, time))
+        predecessors[end].append((start, time, piece))
     if direction <= 0:
-        predecessors[start].append((end, time))
+        reverse = (piece[0], piece[2], piece[1]) if piece is not None else None
+        predecessors[start].append((end, time, reverse))
 
 
-def _fastest_destinations(predecessors, destinations):
+def _fastest_destinations(predecessors, destinations, return_paths):
     count = len(predecessors)
     travel_times = np.full(count, np.inf)
     targets = np.full(count, -1, dtype=np.intp)
+    next_steps = [None] * count if return_paths else None
     queue = []
     for target, nodes in enumerate(destinations):
         for node in nodes:
@@ -365,9 +385,28 @@ def _fastest_destinations(predecessors, destinations):
         time, target, node = heappop(queue)
         if (time, target) != (travel_times[node], targets[node]):
             continue
-        for previous, cost in predecessors[node]:
+        for previous, cost, piece in predecessors[node]:
             total = time + cost
             if (total, target) < (travel_times[previous], targets[previous]):
                 travel_times[previous], targets[previous] = total, target
+                if next_steps is not None:
+                    next_steps[previous] = (node, piece)
                 heappush(queue, (total, target, previous))
-    return targets, travel_times
+    return targets, travel_times, next_steps
+
+
+def _path_coordinates(lines, next_steps, node) -> _Path:
+    from shapely.ops import substring
+
+    coordinates = []
+    while next_steps[node] is not None:
+        node, (edge, start, end) = next_steps[node]
+        line = lines[edge]
+        if start == 0 and end == 1:
+            piece = np.asarray(line.coords)
+        elif start == 1 and end == 0:
+            piece = np.asarray(line.coords)[::-1]
+        else:
+            piece = np.asarray(substring(line, start, end, normalized=True).coords)
+        coordinates.append(piece)
+    return tuple(coordinates)

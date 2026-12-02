@@ -76,9 +76,21 @@ def test_demo_executes_cleanly(demo_name, preview_without_windows):
         assert len(indices) == len(seconds) == len(result["starts"])
         assert np.any(indices >= 0)
         np.testing.assert_array_equal(np.isfinite(seconds), indices >= 0)
-        assert len(result["ax"].collections) == 1 + len(indices) + len(
-            result["destinations"]
-        )
+        collections = result["ax"].collections[1:]
+        markers = [
+            artist for artist in collections if not hasattr(artist, "get_segments")
+        ]
+        assert len(markers) == len(indices) + len(result["destinations"])
+        drawn = [
+            artist.get_segments()
+            for artist in collections
+            if hasattr(artist, "get_segments")
+        ]
+        paths = [path for path in result["paths"] if path]
+        assert paths and len(drawn) == len(paths)
+        for drawn_segments, path in zip(drawn, paths, strict=True):
+            for drawn_segment, piece in zip(drawn_segments, path, strict=True):
+                np.testing.assert_allclose(drawn_segment, piece)
     elif demo_name == "build_cityjson_surface_mesh.py":
         mesh = result["mesh"]
         assert len(mesh.faces) and np.isfinite(mesh.vertices).all()

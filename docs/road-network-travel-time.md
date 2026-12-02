@@ -7,6 +7,14 @@ second contains estimated travel times in seconds. A start without a reachable
 destination has index `-1` and time `inf`. Equal computed times favor the first
 destination in input order.
 
+Pass `return_paths=True` to also receive a list of the selected paths in start
+order. Each path is a tuple of `(n, 2)` XY arrays, one for each traversed road
+piece in driving order. The path runs from the projected start to the projected
+destination. `()` indicates that the start and selected destination share a
+snapped node, and `None` indicates an unreachable start. Draw the pieces
+separately to preserve the stored geometry where road endpoints differ
+slightly at a shared graph node.
+
 ## Run the Gothenburg demo
 
 From the repository root, run:
@@ -16,10 +24,12 @@ uv run python demos/car_travel_time.py
 ```
 
 The [demo](../demos/car_travel_time.py) loads driveable OpenStreetMap roads
-around Chalmers Johanneberg and plots the fastest destination and travel time
-in minutes beside each start. Edit `starts` and `destinations` in the script to
-try other points. The demo needs internet access to download an uncached road
-extract.
+around Chalmers Johanneberg. Circles mark start points and triangles mark
+candidate destinations. Each reachable start is shown with a route in the same
+colour and a label with the selected destination and estimated minutes. Route
+lines begin and end at the points' projections on the road. Edit `starts` and
+`destinations` in the script to try other points. The demo needs internet
+access to download an uncached road extract.
 
 ## Run an offline example
 
