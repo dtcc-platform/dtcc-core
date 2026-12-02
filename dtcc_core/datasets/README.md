@@ -177,6 +177,7 @@ Current Built-In Datasets
 | `hydrology` | raw | `SensorCollection` | `pb` | SMHI HydroObs latest-day station observations with catchment metadata, units, value timestamps, and quality codes. |
 | `ocean` | raw | `SensorCollection` | `pb` | SMHI OcObs latest-hour station/platform observations with units, period timestamps, quality codes, and parameter metadata. |
 | `deso` | raw | `DeSO` | `pb`, `geojson`, `gpkg` | SCB DeSO statistical areas for 2018/2025 with optional population, age band, household count and type, car, and employment statistics. Match statistics through 2023 to the 2018 boundaries and statistics from 2024 to the 2025 boundaries. |
+| `population_grid` | raw | `PopulationGrid` | `tif`, `gpkg`, `geojson` | SCB registered population per 1 km cell, 2015–2025. Supports totals, sex and age bands. |
 
 Dataset-level `format="geojson"` for `deso`, `calibration_grid`, and
 `smoke` with `product="slice"` or `product="streamlines"` is the model's
@@ -190,6 +191,30 @@ coordinates and names the declared `crs`.
 
 Per-product canonical and web export support is listed in
 [the export coverage guide](../../docs/datasets/export-coverage.md).
+
+Population Grid Dataset
+-----------------------
+
+`datasets.population_grid(bounds=..., year=2025, variable="total")` returns a
+`PopulationGrid` raster in EPSG:3006 (SWEREF 99 TM). Pass bounds in the same CRS.
+The raster covers every whole 1 km cell that overlaps the requested area, up to
+4 million cells per request.
+`year` selects the population registered on 31 December of any year from 2015
+through 2025. `variable` accepts `total`, `men`, `women`, five-year age bands
+from `age_0_4` through `age_95_99`, and `age_100_plus`.
+
+The raster preserves SCB's published counts for the selected variable. Cells
+omitted from the population layer are zero inside SCB's 2025 DeSO coverage and
+nodata (`NaN`) outside it. A published cell retains its count at the border.
+SCB applies disclosure control to protect individual data. Use `total` for
+population totals, since summing the published age bands or sex categories can
+give a different value even for one cell. [SCB grid statistics](https://www.scb.se/vara-tjanster/oppna-data/oppna-geodata/statistik-pa-rutor/)
+
+Use `format="tif"` for the selected variable as a GeoTIFF with nodata `-1`.
+`format="gpkg"` and `format="geojson"` return SCB's published cell polygons
+with all variables and their reference date, in EPSG:3006 and WGS84 respectively.
+A canonical dataset package stores a `Raster` with the year and variable in
+its dataset context. See the [runnable example](../../demos/dataset_population_grid.py).
 
 Smoke Dataset
 -------------

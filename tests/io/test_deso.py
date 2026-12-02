@@ -353,6 +353,51 @@ def test_download_deso_filters_converts_and_reuses_cached_geopackage(
     assert not list((tmp_path / "cache").rglob("*.part"))
 
 
+@pytest.mark.parametrize("corrupt_cache", [False, True])
+@pytest.mark.parametrize("invalid_response", ["xml", "attributes"])
+def test_deso_recovers_after_invalid_response(
+    monkeypatch, tmp_path, corrupt_cache, invalid_response
+):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from shapely.geometry import box
+
+    gdf = gpd.GeoDataFrame(
+        {"desokod": ["inside"]}, geometry=[box(0, 0, 2, 2)], crs="EPSG:3006"
+    )
+    fixture_path = tmp_path / "source.gpkg"
+    gdf.to_file(fixture_path, driver="GPKG")
+    if invalid_response == "xml":
+        invalid = b"<ServiceExceptionReport/>"
+    else:
+        from pyogrio import write_dataframe
+
+        attributes_path = tmp_path / "attributes.gpkg"
+        write_dataframe(gdf.drop(columns="geometry"), attributes_path, driver="GPKG")
+        invalid = attributes_path.read_bytes()
+    get = Mock(
+        side_effect=[
+            SimpleNamespace(content=content, raise_for_status=lambda: None)
+            for content in (invalid, fixture_path.read_bytes())
+        ]
+    )
+    monkeypatch.setattr(deso_data.requests, "get", get)
+    monkeypatch.setattr(deso_data, "cache_dir", tmp_path / "cache")
+    bounds = Bounds(-1, -1, 3, 3)
+    cache_path = deso_data._cache_path(bounds, 2025)
+    if corrupt_cache:
+        cache_path.parent.mkdir(parents=True)
+        cache_path.write_bytes(invalid)
+
+    with pytest.raises(RuntimeError, match="DeSO 2025 GeoPackage"):
+        deso_data.download_deso_geodataframe(bounds)
+    assert cache_path.exists() == corrupt_cache
+    assert deso_data.download_deso_geodataframe(bounds).desokod.tolist() == ["inside"]
+    assert cache_path.read_bytes() == fixture_path.read_bytes()
+    assert get.call_count == 2
+
+
 def test_filter_deso_geodataframe_accepts_a_point():
     import geopandas as gpd
     from shapely.geometry import box

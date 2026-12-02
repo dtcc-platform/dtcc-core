@@ -4,7 +4,7 @@ import os
 from collections.abc import Sequence
 from math import prod
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Any
 
 import numpy as np
@@ -309,28 +309,16 @@ def download_deso_geodataframe(
 
     bounds = as_bounds(bounds)
     cache_path = _cache_path(bounds, year)
+    gdf = None
     if use_cache and cache_path.exists():
-        info(f"Using cached DeSO {year} data from {cache_path}")
-        gdf = gpd.read_file(cache_path)
-    else:
-        url = _wfs_url(bounds, year)
-        info(f"Downloading DeSO {year} polygons from SCB")
         try:
-            response = requests.get(
-                url,
-                headers=SCB_WFS_REQUEST_HEADERS,
-                timeout=_scb_request_timeout(),
-            )
-            response.raise_for_status()
-        except requests.exceptions.RequestException as exc:
-            raise RuntimeError(
-                f"Failed to download DeSO {year} polygons from SCB"
-            ) from exc
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = cache_path.with_suffix(cache_path.suffix + ".part")
-        tmp_path.write_bytes(response.content)
-        os.replace(tmp_path, cache_path)
-        gdf = gpd.read_file(cache_path)
+            gdf = _read_deso_geopackage(cache_path)
+        except (OSError, RuntimeError, ValueError):
+            warning(f"Ignoring unreadable cached SCB DeSO {year} GeoPackage")
+        else:
+            info(f"Using cached DeSO {year} data from {cache_path}")
+    if gdf is None:
+        gdf = _download_deso_geopackage(bounds, year, cache_path)
 
     if gdf.crs is None:
         warning("SCB DeSO GeoPackage has no CRS metadata; assuming EPSG:3006.")
@@ -339,6 +327,45 @@ def download_deso_geodataframe(
         gdf = gdf.to_crs("EPSG:3006")
 
     return filter_deso_geodataframe(gdf, bounds)
+
+
+def _download_deso_geopackage(bounds: Bounds, year: int, cache_path: Path):
+    info(f"Downloading DeSO {year} polygons from SCB")
+    try:
+        response = requests.get(
+            _wfs_url(bounds, year),
+            headers=SCB_WFS_REQUEST_HEADERS,
+            timeout=_scb_request_timeout(),
+        )
+        response.raise_for_status()
+    except requests.exceptions.RequestException as exc:
+        raise RuntimeError(f"Failed to download DeSO {year} polygons from SCB") from exc
+
+    if not response.content.startswith(b"SQLite format 3\x00"):
+        raise RuntimeError(f"SCB returned an invalid DeSO {year} GeoPackage")
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=cache_path.parent) as tmpdir:
+        tmp_path = Path(tmpdir) / cache_path.name
+        tmp_path.write_bytes(response.content)
+        try:
+            gdf = _read_deso_geopackage(tmp_path)
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise RuntimeError(
+                f"SCB returned an unreadable DeSO {year} GeoPackage"
+            ) from exc
+        os.replace(tmp_path, cache_path)
+    return gdf
+
+
+def _read_deso_geopackage(path: Path):
+    gdf = gpd.read_file(path)
+    if (
+        not isinstance(gdf, gpd.GeoDataFrame)
+        or gdf.active_geometry_name is None
+        or not gdf.geom_type.isin(("Polygon", "MultiPolygon")).all()
+    ):
+        raise ValueError("SCB DeSO requires a polygon geometry layer")
+    return gdf
 
 
 def filter_deso_geodataframe(gdf, bounds: Bounds):
