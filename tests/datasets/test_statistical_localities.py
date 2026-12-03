@@ -1,4 +1,5 @@
 import json
+from itertools import product
 from typing import get_args
 from unittest.mock import Mock
 
@@ -235,16 +236,21 @@ def test_plot_distinguishes_selection_from_whole_localities(monkeypatch):
     ax = dataset.plot(dataset(bounds=BOUNDS), label_count=1, show=False)
     try:
         assert "2025" in ax.get_title()
-        assert [text.get_text() for text in ax.texts] == ["Göteborg\n684,932 residents"]
-        assert ax.collections
+        assert [text.get_text() for text in ax.texts] == ["1"]
+        assert [text.get_text() for text in ax.get_legend().get_texts()] == [
+            "1. Göteborg · 684,932"
+        ]
+        [polygons] = ax.collections
+        [first_part, second_part] = polygons.get_facecolors()
+        assert tuple(first_part) == tuple(second_part)
         [selection] = ax.lines
         xmin, ymin, xmax, ymax = BOUNDS
         assert list(selection.get_xdata()) == [xmin, xmax, xmax, xmin, xmin]
         assert list(selection.get_ydata()) == [ymin, ymin, ymax, ymax, ymin]
         assert selection.get_linestyle() == "--"
-        assert [text.get_text() for text in ax.get_legend().get_texts()] == [
-            "Whole SCB locality",
-            "Area used to select localities",
+        [selection_legend] = ax.artists
+        assert [text.get_text() for text in selection_legend.get_texts()] == [
+            "Area used to select localities"
         ]
     finally:
         plt.close(ax.figure)
@@ -263,8 +269,45 @@ def test_plot_empty_selection_still_shows_requested_bounds(monkeypatch):
             "No statistical localities in this area"
         ]
         assert len(ax.lines) == 1
-        assert [text.get_text() for text in ax.get_legend().get_texts()] == [
+        [selection_legend] = ax.artists
+        assert [text.get_text() for text in selection_legend.get_texts()] == [
             "Area used to select localities"
         ]
+    finally:
+        plt.close(ax.figure)
+
+
+def test_plot_can_list_all_sixteen_localities_in_distinct_colors(monkeypatch):
+    features = [
+        _feature(
+            box(x, y, x + 100, y + 100),
+            code=f"locality-{i}",
+            officielltnamn=f"Locality {i}",
+            befolkning=1000 + i,
+        )
+        for i, (x, y) in enumerate(
+            product(range(318000, 318400, 100), range(6397000, 6397400, 100))
+        )
+    ]
+    _wfs(monkeypatch, _page(features))
+    matplotlib = pytest.importorskip("matplotlib")
+    matplotlib.use("Agg", force=True)
+    import matplotlib.pyplot as plt
+
+    dataset = dtcc.datasets.statistical_localities
+    bounds = (318000, 6397000, 318400, 6397400)
+    ax = dataset.plot(dataset(bounds=bounds), label_count=None, show=False)
+    try:
+        legend = ax.get_legend()
+        assert [text.get_text() for text in legend.get_texts()] == [
+            f"{rank}. Locality {i} · {1000 + i:,}"
+            for rank, i in enumerate(reversed(range(16)), start=1)
+        ]
+        [polygons] = ax.collections
+        assert len({tuple(color) for color in polygons.get_facecolors()}) == 16
+        assert [tuple(patch.get_facecolor()) for patch in legend.get_patches()] == [
+            tuple(color) for color in polygons.get_facecolors()
+        ]
+        assert [text.get_text() for text in ax.texts] == [str(i) for i in range(1, 17)]
     finally:
         plt.close(ax.figure)

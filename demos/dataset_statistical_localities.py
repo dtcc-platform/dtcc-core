@@ -7,4 +7,4 @@ year = 2025
 
 localities = dtcc.datasets.statistical_localities(bounds=bounds, year=year)
 localities.info()
-dtcc.datasets.statistical_localities.plot(localities, label_count=2)
+dtcc.datasets.statistical_localities.plot(localities, label_count=None)

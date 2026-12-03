@@ -117,24 +117,29 @@ class StatisticalLocalitiesDataset(DatasetDescriptor):
             return result.to_proto().SerializeToString()
         return result
 
-    def plot(self, localities: Object, *, label_count: int = 5, ax=None, show=True):
-        """Draw whole localities, the request bounds and selected resident counts."""
-        from matplotlib.patches import Patch
+    def plot(
+        self, localities: Object, *, label_count: int | None = 5, ax=None, show=True
+    ):
+        """Color whole localities and list the largest by population.
+
+        Set ``label_count=None`` to list every locality with its resident count.
+        """
+        from matplotlib.legend import Legend
 
         from dtcc_core.plotting.style import (
             DTCC_COLORS,
             apply_dtcc_style,
-            get_axes,
             get_theme,
-            plot_geodataframe,
+            require_matplotlib,
             show_plot,
         )
 
         gdf = _model_geodataframe(localities)
-        ax = get_axes(ax)
+        if ax is None:
+            figure, ax = require_matplotlib().subplots(figsize=(12, 8))
+            if not gdf.empty and label_count != 0:
+                figure.subplots_adjust(left=0.05, right=0.68)
         colors = get_theme()
-        boundary_color = DTCC_COLORS["teal"]
-        legend_items = []
         if gdf.empty:
             ax.text(
                 0.5,
@@ -145,30 +150,7 @@ class StatisticalLocalitiesDataset(DatasetDescriptor):
                 color=colors["text"],
             )
         else:
-            plot_geodataframe(
-                ax, gdf, edgecolor=boundary_color, facecolor=colors["panel"]
-            )
-            legend_items.append(
-                Patch(
-                    facecolor=colors["panel"],
-                    edgecolor=boundary_color,
-                    label="Whole SCB locality",
-                )
-            )
-            for row in gdf.nlargest(label_count, "population").itertuples(index=False):
-                point = row.geometry.representative_point()
-                ax.annotate(
-                    f"{row.name.strip()}\n{row.population:,} residents",
-                    (point.x, point.y),
-                    ha="center",
-                    va="center",
-                    color=colors["text"],
-                    bbox={
-                        "facecolor": colors["panel"],
-                        "edgecolor": "none",
-                        "alpha": 0.9,
-                    },
-                )
+            _draw_locality_colors(ax, gdf, label_count, colors)
 
         context = localities.dataset_context
         if context is not None and context.request.bounds is not None:
@@ -179,17 +161,17 @@ class StatisticalLocalitiesDataset(DatasetDescriptor):
                 color=DTCC_COLORS["yellow"],
                 linestyle="--",
                 linewidth=1.5,
-                label="Area used to select localities",
             )
-            legend_items.append(selection)
-        if legend_items:
-            ax.legend(
-                handles=legend_items,
-                loc="upper center",
-                bbox_to_anchor=(0.5, 0),
-                ncols=len(legend_items),
-                frameon=False,
-                labelcolor=colors["text"],
+            ax.add_artist(
+                Legend(
+                    ax,
+                    [selection],
+                    ["Area used to select localities"],
+                    loc="upper center",
+                    bbox_to_anchor=(0.5, 0),
+                    frameon=False,
+                    labelcolor=colors["text"],
+                )
             )
         apply_dtcc_style(ax, equal_aspect=True, axis="off")
         ax.set_title(
@@ -198,6 +180,52 @@ class StatisticalLocalitiesDataset(DatasetDescriptor):
         )
         show_plot(show)
         return ax
+
+
+def _draw_locality_colors(ax, gdf, label_count, colors):
+    from matplotlib import colormaps
+    from matplotlib.patches import Patch
+
+    palette = colormaps["tab20"].colors
+    palette = (*palette[::2], *palette[1::2])
+    ordered = gdf.sort_values(["population", "code"], ascending=[False, True])
+    facecolors = [palette[i % len(palette)] for i in range(len(ordered))]
+    ordered.plot(ax=ax, facecolor=facecolors, edgecolor=colors["axes"], linewidth=0.65)
+
+    displayed = ordered if label_count is None else ordered.head(max(label_count, 0))
+    handles = []
+    for i, row in enumerate(displayed.itertuples(index=False)):
+        rank = i + 1
+        point = row.geometry.representative_point()
+        ax.annotate(
+            str(rank),
+            (point.x, point.y),
+            ha="center",
+            va="center",
+            fontsize=8,
+            color=colors["text"],
+            bbox={
+                "boxstyle": "circle,pad=0.22",
+                "facecolor": colors["axes"],
+                "edgecolor": "none",
+            },
+        )
+        handles.append(
+            Patch(
+                facecolor=facecolors[i],
+                label=f"{rank}. {row.name.strip()} · {row.population:,}",
+            )
+        )
+    if handles:
+        legend = ax.legend(
+            handles=handles,
+            title="Locality · residents",
+            loc="center left",
+            bbox_to_anchor=(1, 0.5),
+            frameon=False,
+            labelcolor=colors["text"],
+        )
+        legend.get_title().set_color(colors["text"])
 
 
 def _localities_model(gdf, year: int) -> Object:
