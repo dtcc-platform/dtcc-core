@@ -41,7 +41,7 @@ require network access.
 | [dataset_satellite_imagery.py](dataset_satellite_imagery.py) | Sentinel-2 true-colour image from Digital Earth Sweden | `imagery.plot()` |
 | [dataset_weather.py](dataset_weather.py) | SMHI weather stations | `weather.plot("air_temperature")` |
 | [dataset_air_quality.py](dataset_air_quality.py) | SMHI air-quality stations | `air_quality.plot("NO2")` |
-| [dataset_healthcare_facilities.py](dataset_healthcare_facilities.py) | VGR primary care centres in Gothenburg | `facilities.plot()` |
+| [dataset_healthcare_facilities.py](dataset_healthcare_facilities.py) | VGR primary care centres among reconstructed buildings in Masthugget | LOD2 city preview with named facility markers |
 | [dataset_hydrology.py](dataset_hydrology.py) | SMHI hydrology stations | `hydrology.plot("discharge_daily")` |
 | [dataset_ocean.py](dataset_ocean.py) | SMHI ocean stations | `ocean.plot("sea_level")` |
 | [dataset_buses.py](dataset_buses.py) | Live buses over streets in a 2 km area around Chalmers Johanneberg | `LiveVehiclePlot.run()` |
@@ -60,9 +60,12 @@ Run the live healthcare example from the repository root with:
 uv run python demos/dataset_healthcare_facilities.py
 ```
 
-The example uses a small EPSG:3006 window in Majorna and Masthugget. It
-requires network access to [VGR's open data distribution](https://www.dataportal.se/datasets/197_1241)
-and prints a sample of facility names and types. See the
+The example uses a 720 × 480 m EPSG:3006 window in Masthugget, Gothenburg.
+It requires network access to [VGR's open data distribution](https://www.dataportal.se/datasets/197_1241)
+and the DTCC point cloud and footprint services. The city dataset reconstructs
+LOD2 roofs and retains LOD1 where a roof fit is rejected. Each raised marker is
+linked to the modelled ground at the published facility position. The legend
+shows facility names, and the terminal also lists their types. See the
 [healthcare dataset guide](../docs/datasets/healthcare-facilities.md) for
 coverage and export details.
 
