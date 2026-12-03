@@ -36,6 +36,7 @@ require network access.
 | [dataset_roads.py](dataset_roads.py) | OpenStreetMap road network | `roads.plot(column="highway")` |
 | [dataset_space_syntax.py](dataset_space_syntax.py) | Road-network space syntax | `roads.plot(column="space_syntax_integration")` |
 | [dataset_deso.py](dataset_deso.py) | DeSO population, cars, and employment context | `deso.plot(column="population_total")` |
+| [dataset_statistical_localities.py](dataset_statistical_localities.py) | SCB locality boundaries, names and population in the Gothenburg area | `dtcc.datasets.statistical_localities.plot(localities)` |
 | [dataset_built_up.py](dataset_built_up.py) | GHSL built-up area in 1975 and 2020 over 4 km of central Gothenburg | `built_up_1975.plot()` / `built_up_2020.plot()` |
 | [dataset_settlement_class.py](dataset_settlement_class.py) | GHSL settlement class in 1975 and 2020 over 50 km around Gothenburg | `settlement_1975.plot()` / `settlement_2020.plot()` |
 | [dataset_satellite_imagery.py](dataset_satellite_imagery.py) | Sentinel-2 true-colour image from Digital Earth Sweden | `imagery.plot()` |
@@ -52,6 +53,10 @@ require network access.
 | [dataset_city_flat_mesh.py](dataset_city_flat_mesh.py) | Flat mesh with footprint subdomains | `flat_mesh.plot()` / `.view()` |
 | [dataset_city_volume_mesh.py](dataset_city_volume_mesh.py) | Air-volume mesh; see limitations below | `volume_mesh.plot()` / `.view()` |
 | [dataset_city.py](dataset_city.py) | Terrain and catalogue LOD2 city model | `city.plot()` / `.view()` |
+
+Run the live SCB localities example with
+`uv run python demos/dataset_statistical_localities.py`. Set `bounds` and `year`
+near the top of the example to select another area or edition.
 
 ## Workflow examples
 

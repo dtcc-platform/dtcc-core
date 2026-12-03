@@ -43,6 +43,7 @@ and fails when this page differs.
 | `smoke` | `slice` | `FieldSlice` | yes | `geojson`, `png`, `tif` | geojson: crs_resolvable; png: slice_axis=z, translation_only_root_transform, crs_resolvable; tif: slice_axis=z, translation_only_root_transform, crs_resolvable | none |
 | `smoke` | `streamlines` | `StreamlineCollection` | yes | `geojson` | geojson: crs_resolvable | none |
 | `space_syntax` | - | `RoadNetwork` | yes | `geojson` | none | none |
+| `statistical_localities` | - | `Object` | yes | none | none | geojson, png, tif: Use the dataset's GeoJSON export for locality polygons |
 | `terrain_surface_mesh` | `mesh` | `Mesh` | yes | `geojson` | geojson: flat_in_exported_frame | none |
 | `terrain_surface_mesh` | `raster` | `Raster` | yes | `png`, `tif` | none | none |
 | `trains` | - | `VehicleCollection` | yes | `geojson` | none | none |
