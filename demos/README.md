@@ -56,7 +56,9 @@ require network access.
 
 Run the live SCB localities example with
 `uv run python demos/dataset_statistical_localities.py`. Set `bounds` and `year`
-near the top of the example to select another area or edition.
+near the top of the example to select another area or edition. The dashed box
+shows the area used for the selection. The shaded outlines and resident counts
+refer to whole statistical localities.
 
 ## Workflow examples
 

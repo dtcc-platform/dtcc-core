@@ -225,7 +225,7 @@ def test_geopackage_keeps_numeric_schema_for_empty_or_nullable_selections(
     assert info["geometry_type"] == "MultiPolygon"
 
 
-def test_plot_labels_locality_name_and_population(monkeypatch):
+def test_plot_distinguishes_selection_from_whole_localities(monkeypatch):
     _wfs(monkeypatch, _page([_feature()]))
     matplotlib = pytest.importorskip("matplotlib")
     matplotlib.use("Agg", force=True)
@@ -235,7 +235,36 @@ def test_plot_labels_locality_name_and_population(monkeypatch):
     ax = dataset.plot(dataset(bounds=BOUNDS), label_count=1, show=False)
     try:
         assert "2025" in ax.get_title()
-        assert [text.get_text() for text in ax.texts] == ["Göteborg\n684,932"]
+        assert [text.get_text() for text in ax.texts] == ["Göteborg\n684,932 residents"]
         assert ax.collections
+        [selection] = ax.lines
+        xmin, ymin, xmax, ymax = BOUNDS
+        assert list(selection.get_xdata()) == [xmin, xmax, xmax, xmin, xmin]
+        assert list(selection.get_ydata()) == [ymin, ymin, ymax, ymax, ymin]
+        assert selection.get_linestyle() == "--"
+        assert [text.get_text() for text in ax.get_legend().get_texts()] == [
+            "Whole SCB locality",
+            "Area used to select localities",
+        ]
+    finally:
+        plt.close(ax.figure)
+
+
+def test_plot_empty_selection_still_shows_requested_bounds(monkeypatch):
+    _wfs(monkeypatch, _page([]))
+    matplotlib = pytest.importorskip("matplotlib")
+    matplotlib.use("Agg", force=True)
+    import matplotlib.pyplot as plt
+
+    dataset = dtcc.datasets.statistical_localities
+    ax = dataset.plot(dataset(bounds=BOUNDS), show=False)
+    try:
+        assert [text.get_text() for text in ax.texts] == [
+            "No statistical localities in this area"
+        ]
+        assert len(ax.lines) == 1
+        assert [text.get_text() for text in ax.get_legend().get_texts()] == [
+            "Area used to select localities"
+        ]
     finally:
         plt.close(ax.figure)

@@ -118,19 +118,23 @@ class StatisticalLocalitiesDataset(DatasetDescriptor):
         return result
 
     def plot(self, localities: Object, *, label_count: int = 5, ax=None, show=True):
-        """Draw locality boundaries and label the largest localities by population."""
+        """Draw whole localities, the request bounds and selected resident counts."""
+        from matplotlib.patches import Patch
+
         from dtcc_core.plotting.style import (
+            DTCC_COLORS,
             apply_dtcc_style,
+            get_axes,
             get_theme,
             plot_geodataframe,
-            require_matplotlib,
             show_plot,
         )
 
         gdf = _model_geodataframe(localities)
-        if ax is None:
-            _, ax = require_matplotlib().subplots()
+        ax = get_axes(ax)
         colors = get_theme()
+        boundary_color = DTCC_COLORS["teal"]
+        legend_items = []
         if gdf.empty:
             ax.text(
                 0.5,
@@ -141,11 +145,20 @@ class StatisticalLocalitiesDataset(DatasetDescriptor):
                 color=colors["text"],
             )
         else:
-            plot_geodataframe(ax, gdf)
+            plot_geodataframe(
+                ax, gdf, edgecolor=boundary_color, facecolor=colors["panel"]
+            )
+            legend_items.append(
+                Patch(
+                    facecolor=colors["panel"],
+                    edgecolor=boundary_color,
+                    label="Whole SCB locality",
+                )
+            )
             for row in gdf.nlargest(label_count, "population").itertuples(index=False):
                 point = row.geometry.representative_point()
                 ax.annotate(
-                    f"{row.name.strip()}\n{row.population:,}",
+                    f"{row.name.strip()}\n{row.population:,} residents",
                     (point.x, point.y),
                     ha="center",
                     va="center",
@@ -156,6 +169,28 @@ class StatisticalLocalitiesDataset(DatasetDescriptor):
                         "alpha": 0.9,
                     },
                 )
+
+        context = localities.dataset_context
+        if context is not None and context.request.bounds is not None:
+            xmin, ymin, xmax, ymax = as_bounds(context.request.bounds).tuple
+            [selection] = ax.plot(
+                [xmin, xmax, xmax, xmin, xmin],
+                [ymin, ymin, ymax, ymax, ymin],
+                color=DTCC_COLORS["yellow"],
+                linestyle="--",
+                linewidth=1.5,
+                label="Area used to select localities",
+            )
+            legend_items.append(selection)
+        if legend_items:
+            ax.legend(
+                handles=legend_items,
+                loc="upper center",
+                bbox_to_anchor=(0.5, 0),
+                ncols=len(legend_items),
+                frameon=False,
+                labelcolor=colors["text"],
+            )
         apply_dtcc_style(ax, equal_aspect=True, axis="off")
         ax.set_title(
             f"SCB statistical localities · {localities.attributes['year']}",
