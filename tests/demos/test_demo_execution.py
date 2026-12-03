@@ -49,6 +49,7 @@ def preview_without_windows(monkeypatch, tmp_path):
         "dataset_city_surface_mesh.py",
         "dataset_city_flat_mesh.py",
         "dataset_city.py",
+        "dataset_healthcare_facilities.py",
     ),
 )
 def test_demo_executes_cleanly(demo_name, preview_without_windows):
@@ -69,6 +70,17 @@ def test_demo_executes_cleanly(demo_name, preview_without_windows):
             loaded = load_city(preview_without_windows / "output/city.city.json")
             assert len(loaded.buildings) == len(buildings)
             assert sum(b.lod2 is not None for b in loaded.buildings) == len(lod2)
+    elif demo_name == "dataset_healthcare_facilities.py":
+        import matplotlib.pyplot as plt
+
+        sites = result["facilities"].facilities()
+        assert sites
+        assert all(
+            site.attributes["name"]
+            and site.attributes["facility_type"] == result["facility_type"]
+            for site in sites
+        )
+        assert len(plt.gca().collections[0].get_offsets()) == len(sites)
     elif demo_name == "build_cityjson_surface_mesh.py":
         mesh = result["mesh"]
         assert len(mesh.faces) and np.isfinite(mesh.vertices).all()
