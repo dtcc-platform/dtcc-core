@@ -29,6 +29,7 @@ OBJECTS = (
     "Landuse",
     "SensorCollection",
     "VehicleCollection",
+    "HealthcareFacilityCollection",
     "DeSO",
     "Person",
     "PeopleSimulation",
@@ -207,6 +208,10 @@ def test_nested_objects_preserve_type_attributes_and_children(name):
     child = _model_fixture(name, id="feature")
     child.attributes.update({"name": "A", "optional": None, "tags": ["urban", 2, True]})
     part = model.Object(id="part")
+    if name == "HealthcareFacilityCollection":
+        part.attributes.update(
+            name="Vårdcentral Ängen", facility_type="primary_care_centre"
+        )
     part.add_geometry(model.Point(x=2, y=3, z=4), "location")
     child.add_child(part)
     root.add_child(child)
