@@ -43,7 +43,7 @@ from dtcc_core.model import (
     exchange,
 )
 from tests.datasets.export_fixtures import BOUNDS as GRID_BOUNDS
-from tests.datasets.export_fixtures import PRODUCTS, SMOKE
+from tests.datasets.export_fixtures import PRODUCTS, SMOKE, vgr_http_client
 
 SMHI = Path(__file__).parent / "fixtures" / "smhi"
 CANONICAL_MODEL = "artifacts/model.dtcc"
@@ -570,6 +570,14 @@ CASES = [
         )
         for preset in ("buses", "trams", "trains", "metros", "ferries")
     ],
+    Case(
+        "healthcare_facilities",
+        bounds=GRID_BOUNDS,
+        sources={
+            "dtcc_core.io.data.healthcare_facilities.http_client": vgr_http_client
+        },
+        check=lambda result: len(result.facilities()) == 2,
+    ),
     Case(
         "deso",
         arguments={"statistics": ["population"]},

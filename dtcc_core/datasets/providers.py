@@ -25,6 +25,7 @@ _PROVIDERS: dict[str, ProviderInfo] = {
     "smhi": ProviderInfo("smhi", "SMHI"),
     "trafiklab": ProviderInfo("trafiklab", "Trafiklab"),
     "vasttrafik": ProviderInfo("vasttrafik", "Västtrafik"),
+    "vgr": ProviderInfo("vgr", "Västra Götalandsregionen"),
 }
 
 _ALIASES: dict[str, str] = {

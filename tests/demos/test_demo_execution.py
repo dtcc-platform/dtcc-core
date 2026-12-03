@@ -49,6 +49,7 @@ def preview_without_windows(monkeypatch, tmp_path):
         "dataset_city_surface_mesh.py",
         "dataset_city_flat_mesh.py",
         "dataset_city.py",
+        "dataset_healthcare_facilities.py",
     ),
 )
 def test_demo_executes_cleanly(demo_name, preview_without_windows):
@@ -69,6 +70,33 @@ def test_demo_executes_cleanly(demo_name, preview_without_windows):
             loaded = load_city(preview_without_windows / "output/city.city.json")
             assert len(loaded.buildings) == len(buildings)
             assert sum(b.lod2 is not None for b in loaded.buildings) == len(lod2)
+    elif demo_name == "dataset_healthcare_facilities.py":
+        from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+
+        city, ax = result["city"], result["ax"]
+        lod2 = [
+            building.lod2 for building in city.buildings if building.lod2 is not None
+        ]
+        assert lod2 and any(
+            0.01 < abs(surface.calculate_normal()[2]) < 0.99
+            for building in lod2
+            for surface in building.surfaces
+        )
+        assert any(isinstance(layer, Poly3DCollection) for layer in ax.collections)
+        sites = result["facilities"].facilities()
+        assert sites and len(ax.lines) == len(sites)
+        for site, line in zip(sites, ax.lines, strict=True):
+            point = site.get_geometry(id="location")
+            assert site.attributes["facility_type"] == result["facility_type"]
+            assert line.get_label() == site.attributes["name"]
+            assert line.get_marker() == "P" and line.get_markevery() == [1]
+            x, y, z = line.get_data_3d()
+            assert tuple(x) == (point.x, point.x)
+            assert tuple(y) == (point.y, point.y)
+            assert z[0] == pytest.approx(
+                city.terrain.raster.get_value(point.x, point.y)
+            )
+            assert z[1] > z[0]
     elif demo_name == "build_cityjson_surface_mesh.py":
         mesh = result["mesh"]
         assert len(mesh.faces) and np.isfinite(mesh.vertices).all()

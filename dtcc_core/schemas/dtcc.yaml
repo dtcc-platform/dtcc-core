@@ -357,6 +357,11 @@ classes:
     description: Bounded view of a regional synthetic population and day.
     annotations:
       dtcc_native_type: PeopleSimulation
+  HealthcareFacilityCollection:
+    is_a: Object
+    description: Published locations of healthcare facilities.
+    annotations:
+      dtcc_native_type: HealthcareFacilityCollection
   PointCloud:
     is_a: Geometry
     description: Native DTCC PointCloud. Numerical state and domain bounds are admitted by

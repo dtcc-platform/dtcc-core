@@ -29,6 +29,7 @@ and fails when this page differs.
 | `city_volume_mesh` | - | `VolumeMesh` | yes | none | none | geojson, png, tif: 3D-only product: no map-placed or RFC 7946 web form |
 | `deso` | - | `DeSO` | yes | `geojson` | none | none |
 | `ferries` | - | `VehicleCollection` | yes | `geojson` | none | none |
+| `healthcare_facilities` | - | `HealthcareFacilityCollection` | yes | `geojson` | none | none |
 | `hydrology` | - | `SensorCollection` | yes | `geojson` | none | none |
 | `metros` | - | `VehicleCollection` | yes | `geojson` | none | none |
 | `ocean` | - | `SensorCollection` | yes | `geojson` | none | none |

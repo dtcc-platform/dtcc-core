@@ -45,6 +45,7 @@ from .object import (
     DeSO,
     FootprintCollection,
     GeometryRepresentation,
+    HealthcareFacilityCollection,
     Landuse,
     Object,
     PeopleSimulation,
@@ -89,6 +90,7 @@ OBJECT_KINDS = {
     DeSO: wire.Object.DESO,
     Person: wire.Object.PERSON,
     PeopleSimulation: wire.Object.PEOPLE_SIMULATION,
+    HealthcareFacilityCollection: wire.Object.HEALTHCARE_FACILITY_COLLECTION,
 }
 KINDS_OBJECT = {value: key for key, value in OBJECT_KINDS.items()}
 # Root-only Dataset wrappers, exchanged as a transient Object with id "collection".
@@ -1152,6 +1154,8 @@ def validate(model):
             ):
                 _text(getattr(obj, name), f"Person.{name}")
             obj._validate_day()
+        elif type(obj) is HealthcareFacilityCollection:
+            obj._facility_members()
         elif type(obj) is PeopleSimulation:
             _bounds(obj.view_bounds)
             if obj.view_bounds.width <= 0 or obj.view_bounds.height <= 0:
