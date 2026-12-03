@@ -45,6 +45,7 @@ message Object {
     RASTER_TILE_COLLECTION = 19;
     PERSON = 20;
     PEOPLE_SIMULATION = 21;
+    HEALTHCARE_FACILITY_COLLECTION = 22;
   }
   Kind kind = 1;
   string id = 2;

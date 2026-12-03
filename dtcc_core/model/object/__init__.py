@@ -12,6 +12,7 @@ from .city import City, CityObject
 from .terrain import Terrain
 from .roadnetwork import RoadNetwork, RoadType
 from .landuse import Landuse, LanduseClasses
+from .healthcare_facility_collection import HealthcareFacilityCollection
 from .sensor_collection import SensorCollection
 from .vehicle_collection import VehicleCollection
 from .deso import DeSO
@@ -28,6 +29,7 @@ __all__ = [
     "City",
     "CityObject",
     "FootprintCollection",
+    "HealthcareFacilityCollection",
     "Terrain",
     "Tree",
     "TreeCollection",
