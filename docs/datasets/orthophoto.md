@@ -207,7 +207,7 @@ gateway timeout. If downloads time out before their first byte, raise
 | `format="tif"` | yes | none (bytes) |
 | `orthophoto.export(path)`, `.publish(...)` | yes | sidecar |
 | `raster.export(path, canonical=True)` | no TIFF | full, with health |
-| same, with `format="tif"` | no | full, with health |
+| same, with `format="tif"` | yes | full, with health |
 | `raster.export(path)` (legacy package) | no | without health |
 | `raster.save(path, alpha=True)` | yes | none |
 | `raster.save(path)` | no | none |
