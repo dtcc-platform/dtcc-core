@@ -191,9 +191,7 @@ def _roads(bounds, provider="OSM", epsg="3006"):
     return PRODUCTS["roads", None]("populated", None)
 
 
-SCB_POPULATION_URL = (
-    f"{deso_data.SCB_PXWEB_API_BASE_URL}/BE/BE0101/BE0101Y/FolkmDesoAldKon"
-)
+SCB_POPULATION_URL = "https://statistikdatabasen.scb.se/api/v2/tables/TAB6574/data"
 
 
 def _deso_polygons(**_):
@@ -212,7 +210,8 @@ def _scb_post(url, **request):
     """The SCB statistics API: only the population query is answered, and only
     the first requested region has a value."""
     assert url == SCB_POPULATION_URL, f"unexpected SCB query {url}"
-    regions = request["json"]["query"][0]["selection"]["values"]
+    assert request["params"] == {"lang": "sv", "outputFormat": "json-px"}
+    regions = request["json"]["selection"][0]["valueCodes"]
 
     class Response:
         def raise_for_status(self):
