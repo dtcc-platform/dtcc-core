@@ -12,6 +12,7 @@ DATASET_DEMOS = (
     "dataset_printable_city_tiles.py",
     "dataset_city_volume_mesh.py",
     "dataset_deso.py",
+    "dataset_statistical_localities.py",
     "dataset_healthcare_facilities.py",
     "dataset_hydrology.py",
     "dataset_ocean.py",

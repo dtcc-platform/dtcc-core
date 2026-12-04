@@ -181,6 +181,7 @@ Current Built-In Datasets
 | `hydrology` | raw | `SensorCollection` | `pb` | SMHI HydroObs latest-day station observations with catchment metadata, units, value timestamps, and quality codes. |
 | `ocean` | raw | `SensorCollection` | `pb` | SMHI OcObs latest-hour station/platform observations with units, period timestamps, quality codes, and parameter metadata. |
 | `deso` | raw | `DeSO` | `pb`, `geojson`, `gpkg` | SCB DeSO statistical areas for 2018/2025 with optional population, age band, household count and type, car, and employment statistics. Match statistics through 2023 to the 2018 boundaries and statistics from 2024 to the 2025 boundaries. |
+| `statistical_localities` | raw | `Object` | `pb`, `geojson`, `gpkg` | SCB statistical localities intersecting the requested bounds, with complete geometry and published population and land area. |
 
 Dataset-level `format="geojson"` for `deso`, `calibration_grid`, and
 `smoke` with `product="slice"` or `product="streamlines"` is the model's
@@ -194,6 +195,27 @@ coordinates and names the declared `crs`.
 
 Per-product canonical and web export support is listed in
 [the export coverage guide](../../docs/datasets/export-coverage.md).
+
+Statistical Localities
+----------------------
+
+Use `datasets.statistical_localities(bounds=..., year=2025)` with bounds in
+EPSG:3006. SCB publishes editions for 1980, 1990, 1995, 2000, 2005, 2010,
+2015, 2018, 2020, 2023 and 2025. The latest edition is the default.
+
+The returned `Object` contains one child `Object` per intersecting locality.
+Use `result.get_children(dtcc.model.Object)` to access the children. Each
+child stores its entire boundary in a LOD0 `MultiSurface`, including any
+separate parts and holes. The child attributes are `code`, `name`, `population`,
+`year` and `land_area_ha`. Land area is reported in hectares and is nullable.
+Population and land area apply to the whole locality, including parts beyond
+the request and across municipality boundaries. An empty selection returns an
+`Object` with no children. Boundaries and codes may change between editions.
+
+Canonical dataset packages preserve the model and Dataset Context. Set the
+dataset call's `format` to `geojson` for WGS84 GeoJSON, `gpkg` for EPSG:3006
+GeoPackage, or `pb` for the native ModelFile. The source is licensed under
+CC0. [SCB statistical localities](https://www.scb.se/vara-tjanster/oppna-data/oppna-geodata/statistiska-tatorter/)
 
 Smoke Dataset
 -------------
