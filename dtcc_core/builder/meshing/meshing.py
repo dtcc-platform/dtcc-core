@@ -36,6 +36,28 @@ def _mesh_surface_with_builder(
     return builder_mesh_to_mesh(builder_mesh)
 
 
+def _with_transform(mesh: Mesh, source) -> Mesh:
+    """Give ``mesh`` its own copy of the transform of ``source``.
+
+    Meshing keeps vertices in the source's local coordinates, so the mesh
+    needs the source's transform and SRS to sit in the same place.
+    """
+    if source is not None:
+        mesh.transform = deepcopy(source.transform)
+    return mesh
+
+
+def _mesh_surface_local(s: Surface, triangle_size, mesher: str) -> Mesh:
+    """Triangulate ``s`` in its local coordinates, leaving the identity transform."""
+    if mesher == "dtcc_mesher":
+        return mesh_surface_with_dtcc_mesher(
+            s,
+            triangle_size=triangle_size,
+            min_mesh_angle=20.7,
+        )
+    return _mesh_surface_with_builder(s, triangle_size, 20.7, mesher)
+
+
 def _check_surface_collection_time_series(collection):
     if collection.time_series or any(
         surface.time_series for surface in collection.surfaces
@@ -75,7 +97,8 @@ def mesh_multisurface(
     Returns
     -------
     Mesh
-        Triangular mesh representation of the MultiSurface.
+        Triangular mesh representation of the MultiSurface, with a copy of
+        its transform and SRS.
 
     Notes
     -----
@@ -93,24 +116,27 @@ def mesh_multisurface(
         return _mesh_surface_collection(ms, triangle_size, weld, snap, clean, mesher)
     if ms is not None:
         _check_surface_collection_time_series(ms)
+    # Take the transform from the input, not from the cleaned copy.
+    source = ms
     if clean:
         ms = clean_multisurface(ms)
     if ms is None:
         warning("Failed to clean multisurface.")
-        return Mesh()
+        return _with_transform(Mesh(), source)
     active_mesher = resolve_2d_mesher(mesher)
 
     if active_mesher == "dtcc_mesher":
         meshes = [
-            mesh_surface(surface, triangle_size=triangle_size, mesher=active_mesher)
+            _mesh_surface_local(surface, triangle_size, active_mesher)
             for surface in ms.surfaces
         ]
         meshes = [mesh for mesh in meshes if len(mesh.faces) > 0]
         if not meshes:
-            return Mesh()
+            return _with_transform(Mesh(), source)
         # Surfaces are meshed one by one, so the assembled solid needs a
         # single consistent winding before it reaches an exporter.
-        return orient_faces_consistently(merge_meshes(meshes, weld=weld, snap=snap))
+        mesh = orient_faces_consistently(merge_meshes(meshes, weld=weld, snap=snap))
+        return _with_transform(mesh, source)
 
     builder_ms = create_builder_multisurface(ms)
     min_mesh_angle = 20.7
@@ -120,7 +146,7 @@ def mesh_multisurface(
         builder_ms, triangle_size, min_mesh_angle, weld, snap, active_mesher
     )
     mesh = builder_mesh_to_mesh(builder_mesh)
-    return orient_faces_consistently(mesh)
+    return _with_transform(orient_faces_consistently(mesh), source)
 
 
 def _mesh_surface_collection(ms, triangle_size, weld, snap, clean, mesher):
@@ -168,9 +194,7 @@ def _mesh_surface_collection(ms, triangle_size, weld, snap, clean, mesher):
     for surface_index, surface in enumerate(ms.surfaces):
         # Backends may calculate/store normals. Keep the source model untouched.
         try:
-            mesh = mesh_surface(
-                surface.copy(), triangle_size=triangle_size, mesher=active_mesher
-            )
+            mesh = _mesh_surface_local(surface.copy(), triangle_size, active_mesher)
         except RuntimeError as exc:
             raise RuntimeError(
                 f"Meshing surface {surface_index} failed: {exc}"
@@ -225,7 +249,8 @@ def mesh_surface(
     Returns
     -------
     Mesh
-        Triangular mesh representation of the Surface.
+        Triangular mesh representation of the Surface, with a copy of its
+        transform and SRS, also when cleaning is requested.
 
     Raises
     ------
@@ -238,21 +263,15 @@ def mesh_surface(
         raise NotImplementedError(
             "Semantic regions must belong to a MultiSurface for triangulation"
         )
+    # Cleaning builds a new surface without the transform, so keep the input.
+    source = s
     if clean:
         s = clean_surface(s)
         if s is None:
             warning("Failed to clean surface.")
-            return Mesh()
+            return _with_transform(Mesh(), source)
     active_mesher = resolve_2d_mesher(mesher)
-
-    if active_mesher == "dtcc_mesher":
-        return mesh_surface_with_dtcc_mesher(
-            s,
-            triangle_size=triangle_size,
-            min_mesh_angle=20.7,
-        )
-
-    return _mesh_surface_with_builder(s, triangle_size, 20.7, active_mesher)
+    return _with_transform(_mesh_surface_local(s, triangle_size, active_mesher), source)
 
 
 def mesh_multisurfaces(
@@ -285,7 +304,9 @@ def mesh_multisurfaces(
     Returns
     -------
     list[Mesh]
-        Meshes corresponding to each input MultiSurface.
+        Meshes corresponding to each input MultiSurface, each with a copy of
+        its source's transform and SRS. With ``clean=True``, inputs that fail
+        cleaning are dropped.
 
     Notes
     -----
@@ -311,9 +332,12 @@ def mesh_multisurfaces(
         ]
     for ms in multisurfaces:
         _check_surface_collection_time_series(ms)
+    # Take each transform from the input, not from the cleaned copy.
+    sources = list(multisurfaces)
     if clean:
-        multisurfaces = [clean_multisurface(ms) for ms in multisurfaces]
-        multisurfaces = [ms for ms in multisurfaces if ms is not None]
+        cleaned = [(clean_multisurface(ms), ms) for ms in sources]
+        multisurfaces = [ms for ms, _ in cleaned if ms is not None]
+        sources = [source for ms, source in cleaned if ms is not None]
 
     if len(multisurfaces) == 0:
         return []
@@ -321,14 +345,17 @@ def mesh_multisurfaces(
     active_mesher = resolve_2d_mesher(mesher)
     if active_mesher == "dtcc_mesher":
         return [
-            mesh_multisurface(
-                ms,
-                triangle_size=max_mesh_edge_size,
-                weld=weld,
-                clean=False,
-                mesher=active_mesher,
+            _with_transform(
+                mesh_multisurface(
+                    ms,
+                    triangle_size=max_mesh_edge_size,
+                    weld=weld,
+                    clean=False,
+                    mesher=active_mesher,
+                ),
+                source,
             )
-            for ms in multisurfaces
+            for ms, source in zip(multisurfaces, sources, strict=True)
         ]
 
     builder_multisurfaces = [create_builder_multisurface(ms) for ms in multisurfaces]
@@ -343,7 +370,10 @@ def mesh_multisurfaces(
     )
     # print(f"mesh multisurfaces took {time() - start_time} seconds")
     # start_time = time()
-    meshes = [builder_mesh_to_mesh(mesh) for mesh in meshes]
+    meshes = [
+        _with_transform(builder_mesh_to_mesh(mesh), source)
+        for mesh, source in zip(meshes, sources, strict=True)
+    ]
     # print(f"convert builder mesh to mesh took {time() - start_time} seconds")
     return meshes
 
