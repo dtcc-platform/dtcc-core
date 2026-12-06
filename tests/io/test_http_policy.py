@@ -109,6 +109,7 @@ def test_parse_retry_after(value, expected):
         lambda: RetryPolicy(retries=-1),
         lambda: RetryPolicy(backoff=float("nan")),
         lambda: RedirectPolicy(max_hops=-1),
+        lambda: RedirectPolicy(allow_any_https_origin=1),
         lambda: Budget(max_attempts=-1),
         lambda: ResponseCache(max_bytes=-1),
         lambda: HttpClient(timeout=Timeout(total=1)),
@@ -178,6 +179,78 @@ def test_redirect_credentials_hosts_and_downgrades():
         redirect(request, "/path", replace(policy, allowed_hosts={"other.test"}), 0)
     with pytest.raises(HttpTransportError):
         redirect(request, "/path", policy, 2)
+
+
+def test_any_https_origin_allows_unlisted_https_destinations():
+    policy = RedirectPolicy(max_hops=1, allow_any_https_origin=True)
+    request = Request(
+        "GET",
+        "https://one.test/path",
+        public=True,
+        headers=(("Accept", "*/*"), ("X-Api-Key", "secret")),
+    )
+    result = redirect(request, "https://cdn.example.net/f?sig=1", policy, 0)
+    assert result.url == "https://cdn.example.net/f?sig=1"
+    assert result.headers == (("Accept", "*/*"),)
+    plain = Request("GET", "http://127.0.0.1:8000/x", public=True)
+    target = "https://bucket.example.net/x"
+    assert redirect(plain, target, policy, 0).url == target
+
+
+@pytest.mark.parametrize(
+    ("url", "changes", "target", "policy_changes", "hops"),
+    [
+        ("https://one.test/p", {}, "http://cdn.example.net/f", {}, 0),
+        ("http://one.test/p", {}, "http://cdn.example.net/f", {}, 0),
+        ("https://one.test/p", {"public": False}, "https://cdn.example.net/f", {}, 0),
+        (
+            "https://one.test/p",
+            {"headers": (("Authorization", "x"),)},
+            "https://cdn.example.net/f",
+            {},
+            0,
+        ),
+        (
+            "https://one.test/p",
+            {"headers": (("Cookie", "a=b"),)},
+            "https://cdn.example.net/f",
+            {},
+            0,
+        ),
+        (
+            "https://one.test/p",
+            {"method": "POST", "idempotent": True},
+            "https://cdn.example.net/f",
+            {},
+            0,
+        ),
+        (
+            "https://one.test/p",
+            {},
+            "https://cdn.example.net/f",
+            {"allowed_hosts": {"one.test"}},
+            0,
+        ),
+        ("https://one.test/p", {}, "https://cdn.example.net/f", {}, 1),
+    ],
+    ids=[
+        "downgrade",
+        "unlisted-http-origin",
+        "not-public",
+        "authorization",
+        "cookie",
+        "post",
+        "allowed-hosts",
+        "hop-limit",
+    ],
+)
+def test_any_https_origin_keeps_other_redirect_rules(
+    url, changes, target, policy_changes, hops
+):
+    request = replace(Request("GET", url, public=True), **changes)
+    policy = RedirectPolicy(max_hops=1, allow_any_https_origin=True, **policy_changes)
+    with pytest.raises(HttpTransportError, match="redirect_policy"):
+        redirect(request, target, policy, hops)
 
 
 class FakeResponse:
