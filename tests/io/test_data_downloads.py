@@ -7,6 +7,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from dtcc_core.io import HttpTransportError, RedirectPolicy, Request
+from dtcc_core.io._http._policy import redirect
 from dtcc_core.io.data import geopkg, lidar
 
 
@@ -135,3 +137,43 @@ def test_lidar_retry_cleans_up_partial_download(
     assert attempts == 2
     assert (tmp_path / filename).read_bytes() == payload
     assert not list(tmp_path.glob("*.part"))
+
+
+def test_tile_download_follows_redirect_to_any_https_origin(
+    downloader, monkeypatch, tmp_path: Path
+) -> None:
+    module, filename, _payload, session = downloader
+    client_options = {}
+
+    def client(**options):
+        client_options.update(options)
+        return session
+
+    monkeypatch.setattr(module, "AsyncHttpClient", client)
+    module.run_download_files("https://api.example.test", [filename], tmp_path)
+
+    (request,), _ = session.stream.call_args
+    location = "https://downloads.example.net/tiles/tile?X-Amz-Signature=sig"
+    policy = client_options.get("redirects") or RedirectPolicy()
+    followed = redirect(request, location, policy, hops=0)
+
+    assert followed.url == location
+
+
+@pytest.mark.parametrize("downloader", [(lidar, "tile.laz")], indirect=True)
+def test_lidar_does_not_retry_refused_redirect(
+    downloader, monkeypatch, tmp_path: Path
+) -> None:
+    module, filename, _payload, session = downloader
+    session.stream.side_effect = HttpTransportError(
+        Request("GET", "https://api.example.test/get/lidar/tile.laz"),
+        "redirect_policy",
+        status=307,
+    )
+    monkeypatch.setattr(module, "_DOWNLOAD_MAX_ATTEMPTS", 4)
+    monkeypatch.setattr(module.asyncio, "sleep", AsyncMock())
+
+    with pytest.raises(HttpTransportError, match="redirect_policy"):
+        module.run_download_files("https://api.example.test", [filename], tmp_path)
+
+    assert session.stream.call_count == 1
