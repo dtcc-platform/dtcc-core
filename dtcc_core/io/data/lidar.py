@@ -396,12 +396,14 @@ def download_lidar(
 ):
     """
     1) POST the bounding box + buffer to the server -> get intersecting tiles
-    2) Plot user bbox + tile bboxes in a Folium map
-    3) Download .laz files in parallel, skipping any that exist locally
+    2) Plot user bbox + tile bboxes in a Folium map at output_map, relative to
+       the user cache directory
+    3) Download .laz files in parallel into output_dir (default: downloaded_laz
+       in the user cache directory), skipping any that exist locally
     """
+    cache_dir = user_cache_dir(appname="dtcc-data")
+    os.makedirs(cache_dir, exist_ok=True)
     if output_dir is None:
-        cache_dir = user_cache_dir(appname="dtcc-data")
-        os.makedirs(cache_dir, exist_ok=True)
         output_dir = os.path.join(cache_dir, "downloaded_laz")
     # A) Prepare endpoint
     endpoint_post = f"{base_url}/get_lidar"
