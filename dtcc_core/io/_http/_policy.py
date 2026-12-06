@@ -53,8 +53,10 @@ def redirect(request, location, policy, hops):
         allowed = False
     headers = headers_lower(dict(request.headers))
     if _origin(request.url) != destination:
-        explicit_origin = destination in policy.allowed_origins
-        allowed = allowed and explicit_origin and request.public
+        origin_allowed = destination in policy.allowed_origins or (
+            policy.allow_any_https_origin and parsed.scheme == "https"
+        )
+        allowed = allowed and origin_allowed and request.public
         # Forward only public representation headers across origins.
         updated = replace(
             updated,

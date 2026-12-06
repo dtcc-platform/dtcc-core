@@ -10,7 +10,13 @@ import pyproj
 from platformdirs import user_cache_dir
 
 from dtcc_core.common.progress import report_progress
-from dtcc_core.io import AsyncHttpClient, HttpTransportError, Request, Timeout
+from dtcc_core.io import (
+    AsyncHttpClient,
+    HttpTransportError,
+    RedirectPolicy,
+    Request,
+    Timeout,
+)
 
 from .logging import debug, info, warning
 
@@ -62,6 +68,8 @@ _DOWNLOAD_RATE_LIMIT_BACKOFF_SECONDS = _env_int(
 _DOWNLOAD_MAX_CONCURRENCY = _env_int(
     "DTCC_LIDAR_DOWNLOAD_MAX_CONCURRENCY", 3, minimum=1
 )
+# Tile requests may redirect to presigned links on another HTTPS host.
+_DOWNLOAD_REDIRECTS = RedirectPolicy(max_hops=5, allow_any_https_origin=True)
 
 
 class LidarDownloadError(RuntimeError):
@@ -241,7 +249,7 @@ async def download_laz_file(session, base_url, filename, output_dir, semaphore):
                     f"Downloading {filename} from {url} "
                     f"(attempt {attempt}/{_DOWNLOAD_MAX_ATTEMPTS})"
                 )
-                async with session.stream(Request("GET", url)) as resp:
+                async with session.stream(Request("GET", url, public=True)) as resp:
                     if resp.status != 200:
                         retry_after = resp.headers.get("Retry-After")
                         raise LidarDownloadError(filename, resp.status, retry_after)
@@ -264,7 +272,12 @@ async def download_laz_file(session, base_url, filename, output_dir, semaphore):
                     info(f"Saved {filename} to {out_path}")
                 return
             except (TimeoutError, HttpTransportError, OSError, RuntimeError) as exc:
-                if attempt >= _DOWNLOAD_MAX_ATTEMPTS:
+                # A refused redirect fails the same way on every attempt.
+                refused_redirect = (
+                    isinstance(exc, HttpTransportError)
+                    and exc.kind == "redirect_policy"
+                )
+                if refused_redirect or attempt >= _DOWNLOAD_MAX_ATTEMPTS:
                     raise
 
                 if (
@@ -330,7 +343,8 @@ async def download_all_lidar_files(base_url, filenames, output_dir="downloaded_l
             connect=_DOWNLOAD_CONNECT_TIMEOUT_SECONDS,
             read=_DOWNLOAD_SOCK_READ_TIMEOUT_SECONDS,
             total=_DOWNLOAD_TOTAL_TIMEOUT_SECONDS,
-        )
+        ),
+        redirects=_DOWNLOAD_REDIRECTS,
     ) as session:
         tasks = []
         for fname in filenames:

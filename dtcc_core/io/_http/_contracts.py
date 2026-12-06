@@ -202,17 +202,21 @@ class RedirectPolicy:
     """Redirect limits: hop count, cross-origin destinations and a host restriction.
 
     Same-origin hops need only max_hops. A cross-origin hop also needs its exact
-    origin in allowed_origins. allowed_hosts, when set, restricts every request
-    and destination to those hosts; it never permits a redirect by itself.
+    origin in allowed_origins, or, when allow_any_https_origin is true, any
+    HTTPS destination. allowed_hosts, when set, restricts every request and
+    destination to those hosts; it never permits a redirect by itself.
     """
 
     max_hops: int = 0
     allowed_origins: frozenset[str] = frozenset()
     allowed_hosts: frozenset[str] = frozenset()
+    allow_any_https_origin: bool = False
 
     def __post_init__(self):
         if not isinstance(self.max_hops, int) or self.max_hops < 0:
             raise ValueError("max_hops must be a nonnegative integer")
+        if not isinstance(self.allow_any_https_origin, bool):
+            raise ValueError("allow_any_https_origin must be a boolean")
         object.__setattr__(
             self,
             "allowed_origins",

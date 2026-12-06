@@ -4,12 +4,14 @@ import asyncio
 import gzip
 import io
 import json
+import ssl
 import threading
 import traceback
 from collections import Counter
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -529,6 +531,50 @@ def test_redirects(backend, server):
             await api.request(Request("GET", url + "/redirect?to=/redirect"))
 
     run(backend, allowed, redirects=RedirectPolicy(max_hops=1))
+
+
+@pytest.fixture
+def tls_server():
+    fixtures = Path(__file__).with_name("fixtures")
+    cert = fixtures / "http-test-cert.pem"
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, fixtures / "http-test-key.pem")
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    httpd.calls, httpd.received = Counter(), []
+    httpd.socket = context.wrap_socket(httpd.socket, server_side=True)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"https://localhost:{httpd.server_port}", cert
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join()
+
+
+def test_redirect_to_any_https_origin(backend, server, tls_server):
+    url, _, _ = server
+    tls_url, cert = tls_server
+    request = Request(
+        "GET", url + "/redirect", params=(("to", tls_url + "/json"),), public=True
+    )
+
+    async def denied(api):
+        with pytest.raises(HttpTransportError, match="redirect_policy"):
+            await api.request(request)
+
+    run(backend, denied, redirects=RedirectPolicy(max_hops=1), ca_bundle=cert)
+
+    async def allowed(api):
+        result = await api.request(request)
+        assert result.json() == [1, None, "text"]
+
+    run(
+        backend,
+        allowed,
+        redirects=RedirectPolicy(max_hops=1, allow_any_https_origin=True),
+        ca_bundle=cert,
+    )
 
 
 def test_json_null_form_and_multipart(backend, server):

@@ -7,7 +7,7 @@ import tempfile
 
 from platformdirs import user_cache_dir
 
-from dtcc_core.io import AsyncHttpClient, HttpTransportError, Request
+from dtcc_core.io import AsyncHttpClient, HttpTransportError, RedirectPolicy, Request
 
 from .logging import debug, info
 
@@ -18,6 +18,9 @@ CACHE_FILE = os.path.join(CACHE_DIR, "tile_cache_superset.json")
 
 # The FastAPI endpoint
 DEFAULT_SERVER_URL = "http://127.0.0.1:8000/tiles"
+
+# Tile requests may redirect to presigned links on another HTTPS host.
+_DOWNLOAD_REDIRECTS = RedirectPolicy(max_hops=5, allow_any_https_origin=True)
 
 try:
     import nest_asyncio
@@ -124,7 +127,7 @@ async def download_gpkg_file(session, base_url, filename, output_dir):
     info(f"Downloading {filename} from {url}")
     tmp_path = None
     try:
-        async with session.stream(Request("GET", url)) as resp:
+        async with session.stream(Request("GET", url, public=True)) as resp:
             if resp.status != 200:
                 raise FootprintDownloadError(
                     f"Failed to download {filename}, status code={resp.status}"
@@ -162,7 +165,7 @@ async def download_all_gpkg_files(base_url, filenames, output_dir="downloaded_gp
     base_url/get/lidar/<filename> using the HTTP client, skipping any local cache hits.
     """
 
-    async with AsyncHttpClient() as session:
+    async with AsyncHttpClient(redirects=_DOWNLOAD_REDIRECTS) as session:
         tasks = []
         for fname in filenames:
             tasks.append(download_gpkg_file(session, base_url, fname, output_dir))

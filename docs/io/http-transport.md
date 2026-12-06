@@ -42,7 +42,7 @@ absent values, and use pairs for repeated names.
 | Factory option | Default | Meaning |
 | --- | --- | --- |
 | `timeout` | 30 seconds | Scalar or `Timeout(connect=..., read=...)`; no synchronous total deadline |
-| `redirects` | Five same-origin hops | Optional `RedirectPolicy` for explicit origins/hop limits |
+| `redirects` | Five same-origin hops | Optional `RedirectPolicy` for hop limits and allowed cross-origin destinations |
 | `retries` | 2 | Extra GET attempts for transient status, connection and read failures |
 | `max_requests` | 2,000 | Logical calls, including cache hits |
 | `max_attempts` | 2,000 | Network sends, including retries and redirects |
@@ -264,8 +264,10 @@ GET/HEAD redirects without request bodies. `allowed_hosts`, when supplied, appli
 to every destination; an initial request to another host raises `ValueError`
 before sending. Hosts and origins compare case-insensitively, and an origin's
 default port may be written or omitted. Cross-origin redirects additionally
-require the exact destination origin in `allowed_origins` and a caller assertion
-`Request(public=True)`. They are rejected for requests with Authorization/Cookie headers. Only Accept, Accept-Encoding and User-Agent headers
+require a caller assertion `Request(public=True)` and the exact destination origin
+in `allowed_origins`, or, with `allow_any_https_origin=True`, any HTTPS
+destination; an HTTP destination on another origin still needs an
+`allowed_origins` entry. They are rejected for requests with Authorization/Cookie headers. Only Accept, Accept-Encoding and User-Agent headers
 are forwarded across origins. Every hop consumes an attempt; HTTPS downgrades,
 userinfo and non-HTTP schemes are rejected. Provider host restrictions are caller
 configuration.
