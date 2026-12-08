@@ -71,7 +71,11 @@ and fails when this page differs.
     positions can be converted to WGS84. When no declaration exists, the single
     CRS recorded in the Dataset context is used; zero or several raise.
   - `flat_in_exported_frame`: all z values of the mesh are equal after its
-    root transform. A mesh that varies in z is refused.
+    root transform. A mesh that varies in z is refused. `city_surface_mesh`
+    and `terrain_surface_mesh` with `product="mesh"` vary in z whenever they
+    are built from real terrain or buildings, so their GeoJSON export raises
+    `Mesh.to_geojson requires a flat mesh`; request `glb` for them.
+    `city_flat_mesh` is flat and exports GeoJSON.
   - `translation_only_root_transform`: the slice's root transform is a pure
     translation. Rotation, shear or scale is refused for PNG and GeoTIFF.
   - `slice_axis=z`: the slice plane is horizontal, the default.
