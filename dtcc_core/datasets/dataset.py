@@ -244,6 +244,9 @@ class DatasetDescriptor(ABC):
     python_return_type: str = "object"
     timeout_hint: int | None = None
     multi_file_formats: Sequence[str] = ()
+    # True when the ``crs`` parameter is the CRS of the request bounds, not
+    # only the CRS of the output.
+    crs_describes_bounds: bool = False
     # One entry per product: canonical package support, the web formats of
     # export(canonical=True, format=...), their Dataset argument and data
     # precondition constraints, export options, and exclusions with reasons.
