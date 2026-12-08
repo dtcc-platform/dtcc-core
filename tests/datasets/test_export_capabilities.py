@@ -10,7 +10,7 @@ import dtcc_core.datasets as datasets
 from dtcc_core.datasets import load_model_package, registry
 from tests.datasets.export_fixtures import PRODUCTS, VIOLATIONS, build
 
-WEB_FORMATS = ("geojson", "png", "tif")
+WEB_FORMATS = ("geojson", "png", "tif", "glb")
 ENTRY_KEYS = {
     "product",
     "canonical",
@@ -139,11 +139,13 @@ def test_canonical_matches_the_populated_fixture(name, entry, tmp_path):
     ("name", "entry"),
     [param for param in ENTRIES if param.values[0] != "printable_city_tiles"],
 )
-def test_empty_instance_exports_canonically_and_refuses_images(name, entry, tmp_path):
+def test_empty_instance_exports_canonically_and_refuses_placed_formats(
+    name, entry, tmp_path
+):
     model = build(name, entry["product"], "empty", tmp_path)
     if entry["canonical"]:
         load_model_package(_export(model, tmp_path, "pkg").path)
-    for fmt in {"png", "tif"} & set(entry["web_formats"]):
+    for fmt in {"png", "tif", "glb"} & set(entry["web_formats"]):
         with pytest.raises(ValueError, match="empty|no samples|no valid pixels"):
             _export(model, tmp_path, fmt, format=fmt)
 
@@ -294,5 +296,5 @@ def test_listing_includes_the_export_declaration():
         "field: none; slice: geojson*, png*, tif*; streamlines: geojson*"
     )
     assert orthophoto[-1] == "raster: png, tif; tiles: none"
-    assert terrain[-1] == "mesh: geojson*; raster: png, tif"
+    assert terrain[-1] == "mesh: geojson*, glb; raster: png, tif"
     assert "Web export" in datasets.info(print=False)

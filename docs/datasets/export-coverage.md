@@ -1,9 +1,10 @@
 # Dataset export coverage
 
 Every built-in Dataset product exports as a canonical package. A product with a
-web form also exports, in the same package, one map-displayable artifact:
-RFC 7946 GeoJSON, a map-placed PNG or a GeoTIFF. This page lists what each
-product supports, shows the calls, and describes what a consumer reads.
+web form also exports, in the same package, one web artifact: RFC 7946
+GeoJSON, a map-placed PNG, a GeoTIFF or a placed GLB (binary glTF 2.0). This
+page lists what each product supports, shows the calls, and describes what a
+consumer reads.
 
 A [sandbox example](../../sandbox/web_map/README.md) draws one package of each web
 family on a Leaflet map.
@@ -24,8 +25,8 @@ and fails when this page differs.
 | `buses` | - | `VehicleCollection` | yes | `geojson` | none | none |
 | `calibration_grid` | - | `CalibrationGrid` | yes | `geojson` | geojson: crs_resolvable | none |
 | `city` | - | `City` | yes | `geojson` | none | none |
-| `city_flat_mesh` | - | `Mesh` | yes | `geojson` | geojson: flat_in_exported_frame | none |
-| `city_surface_mesh` | - | `Mesh` | yes | `geojson` | geojson: flat_in_exported_frame | none |
+| `city_flat_mesh` | - | `Mesh` | yes | `geojson`, `glb` | geojson: flat_in_exported_frame | none |
+| `city_surface_mesh` | - | `Mesh` | yes | `geojson`, `glb` | geojson: flat_in_exported_frame | none |
 | `city_volume_mesh` | - | `VolumeMesh` | yes | none | none | geojson, png, tif: 3D-only product: no map-placed or RFC 7946 web form |
 | `deso` | - | `DeSO` | yes | `geojson` | none | none |
 | `ferries` | - | `VehicleCollection` | yes | `geojson` | none | none |
@@ -44,7 +45,7 @@ and fails when this page differs.
 | `smoke` | `slice` | `FieldSlice` | yes | `geojson`, `png`, `tif` | geojson: crs_resolvable; png: slice_axis=z, translation_only_root_transform, crs_resolvable; tif: slice_axis=z, translation_only_root_transform, crs_resolvable | none |
 | `smoke` | `streamlines` | `StreamlineCollection` | yes | `geojson` | geojson: crs_resolvable | none |
 | `space_syntax` | - | `RoadNetwork` | yes | `geojson` | none | none |
-| `terrain_surface_mesh` | `mesh` | `Mesh` | yes | `geojson` | geojson: flat_in_exported_frame | none |
+| `terrain_surface_mesh` | `mesh` | `Mesh` | yes | `geojson`, `glb` | geojson: flat_in_exported_frame | none |
 | `terrain_surface_mesh` | `raster` | `Raster` | yes | `png`, `tif` | none | none |
 | `trains` | - | `VehicleCollection` | yes | `geojson` | none | none |
 | `trams` | - | `VehicleCollection` | yes | `geojson` | none | none |
@@ -109,7 +110,8 @@ may end in `.dtccpkg` for an archive; any other path gives a directory.
 `format="png"` and `format="tif"` apply to products whose Web formats column
 lists them. Their options are `field`, `band`, `colormap`, `value_range` and
 `unit`. An option that does not apply to the chosen format raises before
-anything is written. `format="geojson"` on a product without that web format
+anything is written. `format="glb"` takes none of these options.
+`format="geojson"` or `format="glb"` on a product without that web format
 raises as well.
 
 ## What a package contains
@@ -122,10 +124,10 @@ A package is a directory or a `.dtccpkg` archive with:
 - `artifacts/model.dtcc`: exactly one artifact with role `canonical_model`,
   the native model in the canonical Protobuf format.
 - With `format=`, one artifact with role `derived` and `derived_from` naming the
-  canonical model: the GeoJSON, PNG or GeoTIFF requested.
+  canonical model: the GeoJSON, PNG, GeoTIFF or GLB requested.
   A GeoJSON artifact records `crs` `EPSG:4326` and its WGS84 `bounds`. A PNG
-  or GeoTIFF artifact records `placement` and `rendering` instead, with `crs`
-  and `bounds` null.
+  or GeoTIFF artifact records `placement` and `rendering` instead, and a GLB
+  artifact records `placement` only, each with `crs` and `bounds` null.
 
   The derived artifact is a map view, not a second copy of the model. GeoJSON
   carries no mesh connectivity, and simulation products become point and line
@@ -190,6 +192,26 @@ size and SHA-256 digest before use.
    readers use it as transparency (0 transparent, 255 opaque). No band of any
    other raster is labelled alpha.
 4. Reproject from `placement.crs` for display, or use the PNG for map overlays.
+
+### GLB
+
+`terrain_surface_mesh` with `product="mesh"`, `city_surface_mesh` and
+`city_flat_mesh` offer it. Export needs a non-empty mesh, finite vertices and a
+projected CRS; otherwise it raises before anything is written.
+
+1. The manifest entry has `format` `glb`, `media_type` `model/gltf-binary`,
+   `data_kind` `mesh`, `crs` and `bounds` null, and no `rendering`.
+   `placement` holds `crs`, `origin` `[x, y, z]` and `bounds` `[minx, miny,
+   minz, maxx, maxy, maxz]` in that CRS with z up, and `bounds_wgs84`.
+2. The file is glTF 2.0 binary in metres, right-handed and y-up:
+   `(x, y, z) = (east - Ox, up - Oz, -(north - Oy))` for origin `O`. One node
+   carries the mesh; its `translation` is the origin in that y-up frame, and
+   POSITION is float32 relative to it. Indices are uint32 triangles; there are
+   no normals.
+3. Load it with three.js `GLTFLoader`. GLBs in the same CRS line up when each
+   is offset by one shared origin: subtract one file's root translation, or
+   `placement.origin` mapped to `[x, z, -y]`. Use flat shading or
+   `computeVertexNormals()`.
 
 ## Reader compatibility
 

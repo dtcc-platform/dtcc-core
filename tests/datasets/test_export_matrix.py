@@ -20,6 +20,7 @@ from unittest.mock import patch
 
 import geopandas as gpd
 import numpy as np
+import pygltflib
 import pytest
 from affine import Affine
 from rasterio.io import MemoryFile
@@ -799,7 +800,9 @@ def _assert_artifacts(package, fmt=None):
             assert artifact.media_type == DatasetDescriptor.format_media_type(expected)
             assert artifact.derived_from == CANONICAL_MODEL
             assert (artifact.crs == "EPSG:4326") == (expected == "geojson")
-            assert (artifact.placement is not None) == (expected in {"png", "tif"})
+            assert (artifact.placement is not None) == (
+                expected in {"png", "tif", "glb"}
+            )
         else:
             assert artifact.role == "tile"
             assert artifact.media_type
@@ -814,7 +817,7 @@ def _assert_equal_artifacts(first, second):
         assert _read(first, artifact.path) == _read(second, artifact.path)
 
 
-def _assert_web_content(package, fmt):
+def _assert_web_content(package, fmt, case):
     [artifact] = [
         a for a in package.artifacts if a.role == "derived" and a.format == fmt
     ]
@@ -826,6 +829,16 @@ def _assert_web_content(package, fmt):
         assert "crs" not in payload
     elif fmt == "png":
         assert content.startswith(b"\x89PNG\r\n\x1a\n")
+    elif fmt == "glb":
+        assert content.startswith(b"glTF\x02\x00\x00\x00")
+        gltf = pygltflib.GLTF2.load_from_bytes(content)
+        [root] = gltf.scenes[gltf.scene].nodes
+        x, y, z = artifact.placement.origin
+        assert gltf.nodes[root].translation == [x, z, -y]
+        if case.tamper is None:  # a tampered result has left the request bounds
+            minx, miny, _, maxx, maxy, _ = artifact.placement.bounds
+            assert case.bounds[0] <= minx <= maxx <= case.bounds[2]
+            assert case.bounds[1] <= miny <= maxy <= case.bounds[3]
     else:
         with MemoryFile(content) as memory, memory.open() as tiff:
             assert tiff.crs is not None
@@ -881,7 +894,7 @@ def test_web_format_exports_from_the_result_and_from_its_package(
 
     for exported in (package, original, again):
         _assert_artifacts(exported, None if exported is package else fmt)
-    _assert_web_content(original, fmt)
+    _assert_web_content(original, fmt, case)
     _assert_equal_artifacts(original, again)
     _assert_same_model(result, load_model_package(original.path))
     _assert_same_model(result, load_model_package(again.path))
