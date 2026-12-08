@@ -117,6 +117,29 @@ class RasterPlacement(DatasetSchemaModel):
         return value
 
 
+class MeshPlacement(DatasetSchemaModel):
+    """Placement of a GLB artifact whose positions are relative to ``origin``.
+
+    ``origin`` is ``[x, y, z]`` in ``crs`` with z up, ``bounds`` the vertex
+    envelope ``[min x, min y, min z, max x, max y, max z]`` in ``crs`` and
+    ``bounds_wgs84`` its longitude/latitude envelope
+    ``[min lon, min lat, max lon, max lat]``.
+    """
+
+    crs: str = Field(min_length=1)
+    origin: Annotated[list[FiniteFloat], Field(min_length=3, max_length=3)]
+    bounds: Annotated[list[FiniteFloat], Field(min_length=6, max_length=6)]
+    bounds_wgs84: _Box
+
+    @field_validator("bounds", "bounds_wgs84")
+    @classmethod
+    def _ordered(cls, value: list[float]) -> list[float]:
+        half = len(value) // 2
+        if any(value[i] > value[i + half] for i in range(half)):
+            raise ValueError("bounds must be ordered [mins..., maxs...]")
+        return value
+
+
 class RasterRendering(DatasetSchemaModel):
     """How a raster artifact's pixels were produced from the model.
 
@@ -166,7 +189,7 @@ class DatasetArtifact(DatasetSchemaModel):
     derived_from: str | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-    placement: RasterPlacement | None = Field(
+    placement: RasterPlacement | MeshPlacement | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     rendering: RasterRendering | None = Field(

@@ -551,7 +551,8 @@ def _save_gltf_mesh(mesh, path):
     accessor types. Positions are stored relative to the centre of the
     bounding box, which goes in the node translation, so projected
     coordinates such as SWEREF 99 TM northings keep float32 precision. The
-    mesh is rotated from z-up to glTF's y-up.
+    mesh is rotated from z-up to glTF's y-up. Returns that centre in the
+    mesh's own z-up frame.
     """
     faces = np.asarray(mesh.faces)
     vertices = np.asarray(mesh.vertices, dtype=np.float64)
@@ -632,6 +633,7 @@ def _save_gltf_mesh(mesh, path):
 
     model.set_binary_blob(data)
     model.save(path)
+    return origin @ _Z_UP_TO_Y_UP
 
 
 def _load_assimp_mesh(path):

@@ -19,6 +19,7 @@ from dtcc_core.datasets.schema import (
     DatasetArtifact,
     DatasetContext,
     DatasetManifest,
+    MeshPlacement,
     RasterPlacement,
     RasterRendering,
 )
@@ -168,6 +169,10 @@ def export_model_package(
     (two finite ordered numbers) control the PNG colours; unit overrides the
     recorded unit. An option that does not apply raises before anything is
     written.
+
+    Canonical format="glb" writes a map-placed GLB of a Mesh, the only type
+    that admits it, in a projected CRS. Positions are float32 relative to the
+    placement origin recorded in the manifest. Legacy packages refuse glb.
     """
     options = dict(
         field=field, band=band, colormap=colormap, value_range=value_range, unit=unit
@@ -207,6 +212,10 @@ def export_model_package(
         raise ValueError(
             f"Cannot infer a safe export format for {type(obj).__name__}. "
             "Pass format= explicitly when a serializer is available."
+        )
+    if artifact_format == "glb":
+        raise ValueError(
+            'format="glb" applies to canonical packages; pass canonical=True'
         )
     _warn_if_health_is_dropped(context)
 
@@ -272,6 +281,7 @@ def _write_directory_package(
     package_format: str,
     canonical_data: bytes | None = None,
     raster_artifact: tuple | None = None,
+    mesh_artifact: tuple | None = None,
     tiles: list | None = None,
     print_tiles: bool = False,
 ) -> DatasetPackage:
@@ -302,9 +312,13 @@ def _write_directory_package(
         if canonical_data is not None and artifact_format == "geojson":
             web_bounds = _write_web_geojson(obj, artifact_path)
         elif raster_artifact is not None:
-            placement = _write_raster_artifact(
-                artifact_path, artifact_format, *raster_artifact
+            placement = RasterPlacement(
+                **_write_raster_artifact(
+                    artifact_path, artifact_format, *raster_artifact
+                )
             )
+        elif mesh_artifact is not None:
+            placement = _write_glb_artifact(artifact_path, *mesh_artifact)
         else:
             _write_artifact(obj, artifact_path, artifact_format, crs=_crs_value(obj))
 
@@ -356,7 +370,8 @@ def _write_directory_package(
                 artifact.bounds = web_bounds if web else None
                 artifact.crs = "EPSG:4326" if web else None
                 if placement is not None:
-                    artifact.placement = RasterPlacement(**placement)
+                    artifact.placement = placement
+                if raster_artifact is not None:
                     artifact.rendering = raster_artifact[1]
     manifest_path = package_dir / "manifest.json"
     manifest_path.write_text(
@@ -418,6 +433,50 @@ def _write_raster_artifact(path: Path, fmt: str, raster, rendering: RasterRender
         )
     return write_georeferenced_tif(
         raster, path, unit=rendering.unit, description=rendering.field
+    )
+
+
+def _prepare_glb_artifact(obj):
+    """Return the mesh in its exported frame and the CRS of a canonical GLB.
+
+    An empty mesh, non-finite vertices and a mesh without a projected CRS
+    raise before anything is written.
+    """
+    import numpy as np
+    from pyproj import CRS
+
+    from ..io.geojson import exported_coordinates, resolve_source_crs
+
+    mesh = exported_coordinates(obj)
+    if len(mesh.vertices) == 0 or len(mesh.faces) == 0:
+        raise ValueError("Cannot write an empty Mesh as a canonical GLB")
+    if not np.isfinite(mesh.vertices).all():
+        raise ValueError("Canonical GLB export requires finite vertex coordinates")
+    crs = resolve_source_crs(obj, [])
+    if CRS.from_user_input(crs).is_geographic:
+        raise ValueError(
+            f"Canonical GLB export requires a projected CRS in metres, not {crs!r}"
+        )
+    return mesh, crs
+
+
+def _write_glb_artifact(path: Path, mesh, crs: str) -> MeshPlacement:
+    """Write ``mesh`` as GLB and return its placement in ``crs``."""
+    import numpy as np
+    from rasterio.warp import transform_bounds
+
+    from ..io.meshes import _save_gltf_mesh
+
+    origin = _save_gltf_mesh(mesh, path)
+    vertices = np.asarray(mesh.vertices, dtype=np.float64)
+    low, high = vertices.min(axis=0), vertices.max(axis=0)
+    return MeshPlacement(
+        crs=crs,
+        origin=origin.tolist(),
+        bounds=[*low.tolist(), *high.tolist()],
+        bounds_wgs84=list(
+            transform_bounds(crs, "EPSG:4326", low[0], low[1], high[0], high[1])
+        ),
     )
 
 
@@ -800,6 +859,13 @@ def _export_canonical_package(obj, path, supplemental_format, validate_schema, o
             f"Canonical GeoJSON export is not available for {type(obj).__name__}: "
             "its GeoJSON writer does not produce RFC 7946 WGS84 coordinates"
         )
+    if (
+        supplemental_format == "glb"
+        and getattr(type(obj), "web_glb", False) is not True
+    ):
+        raise ValueError(
+            f"Canonical GLB export is not available for {type(obj).__name__}"
+        )
 
     from ..model.object.object import _validate_attributes
 
@@ -814,6 +880,7 @@ def _export_canonical_package(obj, path, supplemental_format, validate_schema, o
         raise ValueError(
             f'{given} applies to canonical format="png" or format="tif" only'
         )
+    mesh_artifact = _prepare_glb_artifact(obj) if supplemental_format == "glb" else None
     data = exchange.dumps(
         obj, validate_schema=validate_schema
     )  # Fail before touching the destination.
@@ -835,6 +902,7 @@ def _export_canonical_package(obj, path, supplemental_format, validate_schema, o
             package_format="directory",
             canonical_data=data,
             raster_artifact=raster_artifact,
+            mesh_artifact=mesh_artifact,
             tiles=tiles,
             print_tiles=print_tiles,
         )
