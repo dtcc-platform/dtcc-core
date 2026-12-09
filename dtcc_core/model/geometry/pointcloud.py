@@ -33,6 +33,7 @@ class PointCloud(PointCloudBuilderMixin, PointcloudFilterMixin, Geometry):
     intensity: np.ndarray = field(default_factory=lambda: np.empty(0))
     return_number: np.ndarray = field(default_factory=lambda: np.empty(0))
     num_returns: np.ndarray = field(default_factory=lambda: np.empty(0))
+    web_glb = True
 
     def _summary_items(self):
         return [("num_points", len(self.points))] + super()._summary_items()

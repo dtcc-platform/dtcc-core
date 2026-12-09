@@ -31,6 +31,7 @@ import dtcc_core.datasets as datasets
 from dtcc_core.builder.meshing.tetgen import is_tetgen_available
 from dtcc_core.datasets import load_model_package, registry
 from dtcc_core.datasets.dataset import DatasetDescriptor
+from dtcc_core.datasets.package import _GLB_POINT_CAP
 from dtcc_core.datasets.transport.base import TransportProviderResult, VehicleRecord
 from dtcc_core.io.data import cache as data_cache
 from dtcc_core.io.data import deso as deso_data
@@ -53,6 +54,7 @@ VIOLATION_MESSAGES = {
     "translation_only_root_transform": "translation",
     "flat_in_exported_frame": "flat",
     "crs_resolvable": "source CRS",
+    "point_count_within_cap": "at most 2,000,000 points",
 }
 VOLUME_SKIP = (
     "the city_volume_mesh producer needs the optional `volume` extra "
@@ -362,6 +364,13 @@ def _rotate(model):
     model.transform = Transform(affine=affine, srs=model.transform.srs)
 
 
+def _past_the_cap(model):
+    """The points, with their classes, repeated to one more than the GLB cap."""
+    index = np.resize(np.arange(len(model.points)), _GLB_POINT_CAP + 1)
+    model.points = model.points[index]
+    model.classification = model.classification[index]
+
+
 def _tilt(model):
     """A 30 degree tilt about x: the flat mesh is no longer flat once exported."""
     angle = np.radians(30.0)
@@ -454,6 +463,13 @@ CRS_NONE = {"violates": "crs_resolvable", "label": "no-crs"}
 
 CASES = [
     Case("point_cloud", sources=_site(footprints=False)),
+    Case(
+        "point_cloud",
+        label="dense",
+        violates="point_count_within_cap",
+        tamper=_past_the_cap,
+        sources=_site(footprints=False),
+    ),
     Case(
         "building_footprints",
         sources=_site(hole=True, cloud=False),

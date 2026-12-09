@@ -173,18 +173,21 @@ def export_model_package(
     written.
 
     Canonical format="glb" writes a map-placed GLB of a Mesh, a
-    BuildingCollection or a City, the types that admit it, in a projected
-    CRS. Positions are float32 relative to the placement origin recorded in
-    the manifest. A Mesh with both negative (ground) and non-negative face
+    BuildingCollection, a City or a PointCloud, the types that admit it, in a
+    projected CRS. Positions are float32 relative to the placement origin
+    recorded in the manifest. A Mesh with both negative (ground) and non-negative face
     markers is split into ``terrain`` and ``buildings`` child nodes of the
     root. A BuildingCollection gives one child node per building with LOD1,
     LOD2 or LOD3 MultiSurface geometry, named by the building id, with the id
     and the attributes as node extras; the manifest warnings count the
     buildings left out. A City gives a ``terrain`` child node with its
     terrain mesh, then a ``buildings`` child node holding those building
-    nodes. On a Mesh with Fields, field selects the Field written as a raw
-    vertex attribute and as colours, which colormap, value_range and unit
-    control as for PNG; band does not apply. Legacy packages refuse glb.
+    nodes. A PointCloud of at most 2,000,000 points gives one POINTS
+    primitive, with its classification and intensity as raw attributes and
+    colours from its classes. On a Mesh with Fields, field selects the Field
+    written as a raw vertex attribute and as colours, which colormap,
+    value_range and unit control as for PNG; band does not apply. Legacy
+    packages refuse glb.
     """
     options = dict(
         field=field, band=band, colormap=colormap, value_range=value_range, unit=unit
@@ -470,7 +473,9 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
     which replaces an earlier count in the model's context. A City is merged
     the same way, with its terrain mesh, into the parts of
     ``_glb_city_parts``, and is geometry only. A Mesh has no parts here.
-    Without Fields the GLB is geometry
+    A PointCloud of at most ``_GLB_POINT_CAP`` points takes the attributes
+    of ``_glb_point_attributes`` and has no rendering; a larger one raises
+    first. Without Fields the GLB of a Mesh is geometry
     only, with no attributes and no rendering. Otherwise one Field, selected
     by ``field`` as for PNG, is written as a raw float32 attribute
     ``_<NAME>`` and as ``COLOR_0``, mapped through ``colormap`` over
@@ -496,11 +501,17 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
 
     from ..io.geojson import exported_coordinates, resolve_source_crs
     from ..io.meshes import _Z_UP_TO_Y_UP
-    from ..model import BuildingCollection, City, Mesh
+    from ..model import BuildingCollection, City, Mesh, PointCloud
     from ..model.geometry.field_slice import _field_labels, _field_rows
 
     if band is not None:
         raise ValueError('band applies to format="png", not "glb"')
+    points = isinstance(obj, PointCloud)
+    if points and len(obj.points) > _GLB_POINT_CAP:
+        raise ValueError(
+            f"Canonical GLB export takes at most {_GLB_POINT_CAP:,} points; "
+            f"this PointCloud has {len(obj.points):,}"
+        )
     model = exported_coordinates(obj)
     mesh, parts, sources, notes = model, None, [], []
     if isinstance(model, (BuildingCollection, City)):
@@ -510,7 +521,8 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
             notes = [f"{count - len(parts)} of {count}{_UNMESHED_BUILDINGS}"]
     if isinstance(model, City):
         mesh, parts = _glb_city_parts(model, mesh, parts, sources)
-    if len(mesh.vertices) == 0 or len(mesh.faces) == 0:
+    coordinates = model.points if points else mesh.vertices
+    if len(coordinates) == 0 or (not points and len(mesh.faces) == 0):
         reason = (
             ""
             if parts is None
@@ -521,14 +533,14 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
         raise ValueError(
             f"Cannot write an empty {type(obj).__name__} as a canonical GLB{reason}"
         )
-    if not np.isfinite(mesh.vertices).all():
+    if not np.isfinite(coordinates).all():
         raise ValueError("Canonical GLB export requires finite vertex coordinates")
     crs = resolve_source_crs(model, sources)
     if CRS.from_user_input(crs).is_geographic:
         raise ValueError(
             f"Canonical GLB export requires a projected CRS in metres, not {crs!r}"
         )
-    if not mesh.fields:
+    if points or not mesh.fields:
         options = dict(
             field=field, colormap=colormap, value_range=value_range, unit=unit
         )
@@ -536,13 +548,14 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
         if given:
             reason = (
                 "this Mesh has none"
-                if parts is None
+                if isinstance(model, Mesh)
                 else f"a GLB of a {type(obj).__name__} has no Field colouring"
             )
             raise ValueError(
                 f"{', '.join(given)} applies to a GLB of a Mesh with Fields; {reason}"
             )
-        return mesh, crs, {}, None, parts, notes
+        attributes = _glb_point_attributes(model) if points else {}
+        return mesh, crs, attributes, None, parts, notes
 
     names = [item.name for item in mesh.fields]
     if field is None and len(names) > 1:
@@ -611,9 +624,7 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
     else:
         scaled = np.zeros_like(scalar)
     srgb = matplotlib.colormaps[colormap](scaled)[:, :3]
-    linear_rgb = np.where(
-        srgb <= 0.04045, srgb / 12.92, ((srgb + 0.055) / 1.055) ** 2.4
-    )
+    linear_rgb = _linear_rgb(srgb)
     colours = np.zeros((len(rows), 4), dtype=np.uint8)
     colours[valid, :3] = np.rint(linear_rgb[valid] * 255)
     colours[valid, 3] = 255
@@ -633,10 +644,77 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
     return mesh, crs, {attribute: raw, "COLOR_0": colours}, rendering, None, []
 
 
+def _linear_rgb(srgb):
+    """Return sRGB components in [0, 1] as linear RGB, per IEC 61966-2-1."""
+    import numpy as np
+
+    return np.where(srgb <= 0.04045, srgb / 12.92, ((srgb + 0.055) / 1.055) ** 2.4)
+
+
 # Ends the manifest warning that counts the buildings a GLB leaves out.
 _UNMESHED_BUILDINGS = (
     " buildings have no LOD1, LOD2 or LOD3 MultiSurface geometry to mesh"
 )
+
+# The most points a canonical GLB of a PointCloud holds: the point_cloud
+# Dataset's point_count_within_cap precondition.
+_GLB_POINT_CAP = 2_000_000
+
+# sRGB colours of the ASPRS LAS 1.4 standard point classes in a GLB; any other
+# class value takes _OTHER_POINT_CLASS.
+_POINT_CLASSES = {
+    0: "#9e9e9e",  # created, never classified
+    1: "#bdbdbd",  # unclassified
+    2: "#a0522d",  # ground
+    3: "#b5dd7a",  # low vegetation
+    4: "#5fae3d",  # medium vegetation
+    5: "#2e7d32",  # high vegetation
+    6: "#e6cc79",  # building
+    7: "#ff00ff",  # low point (noise)
+    9: "#1e88e5",  # water
+    10: "#212121",  # rail
+    11: "#616161",  # road surface
+    13: "#fff176",  # wire, guard (shield)
+    14: "#ffca28",  # wire, conductor (phase)
+    15: "#ff7043",  # transmission tower
+    16: "#ffa726",  # wire-structure connector (insulator)
+    17: "#3949ab",  # bridge deck
+    18: "#d500f9",  # high noise
+}
+_OTHER_POINT_CLASS = "#00bcd4"
+
+
+def _glb_point_attributes(cloud):
+    """Return the extra GLB vertex attributes of the PointCloud ``cloud``.
+
+    Its ``classification`` and ``intensity``, when not empty, are written as
+    float32 SCALAR ``_CLASSIFICATION`` and ``_INTENSITY``. With a
+    classification, ``COLOR_0`` gives each point the colour of its class in
+    ``_POINT_CLASSES``, or ``_OTHER_POINT_CLASS``, in linear RGB and opaque.
+    ``return_number`` and ``num_returns`` are not written. The arrays are
+    not checked here: canonical export admits only one nonnegative integer
+    per point, before anything is written.
+    """
+    import numpy as np
+    from matplotlib.colors import to_rgb
+
+    attributes = {}
+    for name in ("classification", "intensity"):
+        values = np.asarray(getattr(cloud, name))
+        if values.size:
+            attributes["_" + name.upper()] = values.astype(np.float32).reshape(-1, 1)
+    if "_CLASSIFICATION" in attributes:
+        codes = attributes["_CLASSIFICATION"][:, 0]
+        srgb = np.array(
+            [to_rgb(c) for c in (_OTHER_POINT_CLASS, *_POINT_CLASSES.values())]
+        )
+        rgb = np.rint(_linear_rgb(srgb) * 255).astype(np.uint8)
+        colours = np.full((len(codes), 4), 255, dtype=np.uint8)
+        colours[:, :3] = rgb[0]
+        for code, colour in zip(_POINT_CLASSES, rgb[1:], strict=True):
+            colours[codes == code, :3] = colour
+        attributes["COLOR_0"] = colours
+    return attributes
 
 
 def _glb_building_parts(buildings):
@@ -788,32 +866,37 @@ def _write_glb_artifact(
     Without them, a mesh with one marker per face, some negative (ground) and
     some not, is split into two child nodes: ``terrain``, the faces with
     negative markers, then ``buildings``, the rest. Any other mesh is one
-    node. Returns the placement in ``crs``, spelled as pyproj writes it
-    (``EPSG:3006`` for ``epsg:3006``): ``bounds`` and ``bounds_wgs84`` cover
-    the vertices that faces use, and ``origin`` is the root translation the
-    writer chose.
+    node. A PointCloud ``mesh`` is written as points. Returns the placement in
+    ``crs``, spelled as pyproj writes it (``EPSG:3006`` for ``epsg:3006``):
+    ``bounds`` and ``bounds_wgs84`` cover the vertices that faces use, or
+    every point, and ``origin`` is the root translation the writer chose.
     """
     import numpy as np
     from pyproj import CRS
     from rasterio.warp import transform_bounds
 
     from ..io.meshes import _save_gltf_mesh
+    from ..model import PointCloud
 
-    markers = np.asarray(mesh.markers)
-    ground = markers < 0
-    if (
-        parts is None
-        and len(markers) == len(mesh.faces)
-        and ground.any()
-        and not ground.all()
-    ):
-        parts = [
-            ("terrain", np.flatnonzero(ground), {}),
-            ("buildings", np.flatnonzero(~ground), {}),
-        ]
-    origin = _save_gltf_mesh(mesh, path, attributes, parts)
-    used = np.unique(np.asarray(mesh.faces))
-    vertices = np.asarray(mesh.vertices, dtype=np.float64)[used]
+    if isinstance(mesh, PointCloud):
+        origin = _save_gltf_mesh(mesh, path, attributes)
+        vertices = np.asarray(mesh.points, dtype=np.float64)
+    else:
+        markers = np.asarray(mesh.markers)
+        ground = markers < 0
+        if (
+            parts is None
+            and len(markers) == len(mesh.faces)
+            and ground.any()
+            and not ground.all()
+        ):
+            parts = [
+                ("terrain", np.flatnonzero(ground), {}),
+                ("buildings", np.flatnonzero(~ground), {}),
+            ]
+        origin = _save_gltf_mesh(mesh, path, attributes, parts)
+        used = np.unique(np.asarray(mesh.faces))
+        vertices = np.asarray(mesh.vertices, dtype=np.float64)[used]
     low, high = vertices.min(axis=0), vertices.max(axis=0)
     return MeshPlacement(
         crs=CRS.from_user_input(crs).to_string(),

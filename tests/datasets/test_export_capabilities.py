@@ -34,6 +34,7 @@ VIOLATION_MESSAGES = {
     "translation_only_root_transform": "translation",
     "flat_in_exported_frame": "flat",
     "crs_resolvable": "source CRS",
+    "point_count_within_cap": "at most 2,000,000 points",
 }
 REASON_3D = "3D-only product: no map-placed or RFC 7946 web form"
 REASON_TILES = (

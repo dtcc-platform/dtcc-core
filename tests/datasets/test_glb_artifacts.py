@@ -15,6 +15,7 @@ from pyproj import Transformer
 import dtcc_core.datasets as datasets
 from dtcc_core.builder import building_from_footprint
 from dtcc_core.datasets import attach_dataset_context, load_model_package
+from dtcc_core.datasets import package as package_module
 from dtcc_core.datasets.city_footprints import CityFootprintsDataset
 from dtcc_core.datasets.schema import (
     DatasetArtifact,
@@ -29,6 +30,7 @@ from dtcc_core.model import (
     BuildingCollection,
     City,
     Field,
+    FieldSlice,
     GeometryType,
     Mesh,
     MultiSurface,
@@ -117,6 +119,21 @@ def _footprint_only(id, x=319900.0, y=6397900.0):
     return building
 
 
+# Classes ground, building and water, and one the palette does not name.
+CLASSES = np.array([2, 6, 9, 42], dtype=np.uint8)
+INTENSITY = np.array([100, 2000, 30000, 65535], dtype=np.uint16)
+
+
+def _cloud(points=VERTICES, srs="EPSG:3006", crs=None, **arrays):
+    cloud = _attach(
+        PointCloud(points=points, transform=Transform(srs=srs), **arrays),
+        datasets.point_cloud,
+    )
+    if crs is not None:
+        cloud.dataset_context.metadata.crs = crs
+    return cloud
+
+
 def _collection(*buildings, crs=None):
     collection = _attach(
         BuildingCollection(buildings=list(buildings)), datasets.buildings
@@ -139,8 +156,19 @@ def _collection(*buildings, crs=None):
             "not available for VolumeMesh",
         ),
         (
-            lambda: _attach(PointCloud(points=VERTICES), datasets.point_cloud),
-            "not available for PointCloud",
+            lambda: _attach(
+                FieldSlice(points=VERTICES, crs="EPSG:3006"), datasets.smoke
+            ),
+            "not available for FieldSlice",
+        ),
+        (lambda: _cloud(np.empty((0, 3))), "empty PointCloud"),
+        (lambda: _cloud(np.where(VERTICES == 20.0, np.nan, VERTICES)), "finite"),
+        (lambda: _cloud(np.where(VERTICES == 20.0, np.inf, VERTICES)), "finite"),
+        (lambda: _cloud(srs="", crs=[]), "source CRS"),
+        (lambda: _cloud(srs="EPSG:4326"), "projected CRS in metres, not 'EPSG:4326'"),
+        (
+            lambda: _cloud(np.zeros((2_000_001, 3))),
+            "at most 2,000,000 points; this PointCloud has 2,000,001",
         ),
         (
             lambda: _attach(BuildingCollection(), datasets.buildings),
@@ -423,7 +451,8 @@ def _read_glb(package, artifact, mesh=0):
         if index is not None
     }
     arrays = {name: read(index) for name, index in names.items()}
-    arrays["indices"] = read(primitive.indices)
+    if primitive.indices is not None:
+        arrays["indices"] = read(primitive.indices)
     return gltf, primitive, arrays
 
 
@@ -1917,3 +1946,194 @@ def test_glb_placement_bounds_leave_out_unused_vertices(tmp_path, make):
     gltf, root = _read_tree(package, artifact)
     x, y, z = placement.origin
     assert root.translation == [x, z, -y]
+
+
+# Point clouds
+
+
+def test_glb_point_cloud_is_one_points_primitive(tmp_path):
+    package, artifact = _export(_cloud(), tmp_path / "pkg")
+
+    gltf, primitive, arrays = _read_glb(package, artifact)
+
+    assert gltf.scenes[gltf.scene].nodes == [0]
+    [root] = gltf.nodes
+    assert root.mesh == 0 and not root.children
+    assert primitive.mode == pygltflib.POINTS
+    assert primitive.indices is None and primitive.material is None
+    assert not gltf.materials
+    assert set(arrays) == {"POSITION"}
+    assert gltf.accessors[primitive.attributes.POSITION].count == len(VERTICES)
+    assert _restored(root, arrays) == pytest.approx(VERTICES, abs=1e-3)
+
+
+def test_glb_point_cloud_writes_classification_and_intensity(tmp_path):
+    cloud = _cloud(
+        classification=CLASSES,
+        intensity=INTENSITY,
+        return_number=np.array([1, 1, 2, 1]),
+        num_returns=np.array([1, 2, 2, 1]),
+    )
+    package, artifact = _export(cloud, tmp_path / "pkg")
+
+    gltf, primitive, arrays = _read_glb(package, artifact)
+
+    assert set(arrays) == {"POSITION", "_CLASSIFICATION", "_INTENSITY", "COLOR_0"}
+    for name, source in (("_CLASSIFICATION", CLASSES), ("_INTENSITY", INTENSITY)):
+        accessor = gltf.accessors[getattr(primitive.attributes, name)]
+        assert (accessor.componentType, accessor.type) == (pygltflib.FLOAT, "SCALAR")
+        assert arrays[name][:, 0].tolist() == source.tolist()
+    assert gltf.accessors[primitive.attributes.COLOR_0].normalized is True
+    assert not gltf.materials
+    assert artifact.rendering is None
+
+
+@pytest.mark.parametrize(
+    "arrays, written",
+    [
+        ({}, {"POSITION"}),
+        ({"intensity": INTENSITY}, {"POSITION", "_INTENSITY"}),
+        ({"classification": CLASSES}, {"POSITION", "_CLASSIFICATION", "COLOR_0"}),
+    ],
+)
+def test_glb_point_cloud_writes_only_the_arrays_it_has(tmp_path, arrays, written):
+    package, artifact = _export(_cloud(**arrays), tmp_path / "pkg")
+
+    _, _, read = _read_glb(package, artifact)
+
+    assert set(read) == written
+
+
+def _linear_hex(colour):
+    """An sRGB hex colour as linear RGBA8, per IEC 61966-2-1."""
+
+    def linear(c):
+        return c / 12.92 if c <= 0.04045 else math.pow((c + 0.055) / 1.055, 2.4)
+
+    srgb = [int(colour[i : i + 2], 16) / 255 for i in (1, 3, 5)]
+    return [round(linear(c) * 255) for c in srgb] + [255]
+
+
+def test_glb_point_cloud_colours_its_classes(tmp_path):
+    points = np.vstack([VERTICES, VERTICES[:2] + 1.0])
+    classes = np.append(CLASSES, [10, 17]).astype(np.uint8)
+    package, artifact = _export(
+        _cloud(points, classification=classes), tmp_path / "pkg"
+    )
+
+    _, _, arrays = _read_glb(package, artifact)
+
+    ground, building, water, other, rail, bridge = arrays["COLOR_0"].tolist()
+    assert ground == _linear_hex("#a0522d")
+    assert building == _linear_hex("#e6cc79")
+    assert water == _linear_hex("#1e88e5")
+    assert other == _linear_hex("#00bcd4")
+    assert rail == _linear_hex("#212121")
+    assert bridge == _linear_hex("#3949ab")
+
+
+@pytest.mark.parametrize("name", ["pkg", "pkg.dtccpkg"])
+def test_glb_point_cloud_placement(tmp_path, name):
+    cloud = _cloud(srs="epsg:3006", classification=CLASSES)
+    package, artifact = _export(cloud, tmp_path / name)
+
+    assert (artifact.format, artifact.media_type, artifact.data_kind) == (
+        "glb",
+        "model/gltf-binary",
+        "mesh",
+    )
+    assert artifact.crs is None and artifact.bounds is None
+    assert artifact.rendering is None
+    placement = artifact.placement
+    assert type(placement) is MeshPlacement
+    assert placement.crs == "EPSG:3006"
+    assert placement.origin == [319900.0, 6397905.0, 15.0]
+    assert placement.bounds == BOUNDS
+    expected = TO_WGS84.transform_bounds(BOUNDS[0], BOUNDS[1], BOUNDS[3], BOUNDS[4])
+    assert placement.bounds_wgs84 == pytest.approx(expected, abs=1e-9)
+    if name == "pkg":
+        gltf, root = _read_tree(package, artifact)
+        x, y, z = placement.origin
+        assert root.translation == [x, z, -y]
+
+
+def test_glb_point_cloud_is_placed_with_its_root_transform_applied(tmp_path):
+    cloud = _cloud(VERTICES - [319000.0, 6397000.0, 0.0])
+    cloud.transform.affine[:3, 3] = [319000.0, 6397000.0, 0.0]
+
+    package, artifact = _export(cloud, tmp_path / "pkg")
+
+    assert artifact.placement.bounds == BOUNDS
+    gltf, _, arrays = _read_glb(package, artifact)
+    assert _restored(gltf.nodes[0], arrays) == pytest.approx(VERTICES, abs=1e-3)
+
+
+def test_glb_point_cap_is_inclusive(tmp_path, monkeypatch):
+    assert package_module._GLB_POINT_CAP == 2_000_000
+    monkeypatch.setattr(package_module, "_GLB_POINT_CAP", len(VERTICES))
+
+    _export(_cloud(), tmp_path / "at")
+    with pytest.raises(ValueError, match="at most 4 points; this PointCloud has 5"):
+        _export(_cloud(np.vstack([VERTICES, VERTICES[:1]])), tmp_path / "above")
+    assert not (tmp_path / "above").exists()
+
+
+@pytest.mark.filterwarnings("ignore:overflow encountered in cast")
+@pytest.mark.parametrize(
+    "arrays",
+    [
+        {"intensity": np.array([1.0, np.nan, 2.0, 3.0])},
+        {"intensity": np.array([1.0, 1e39, 2.0, 3.0])},
+        {"classification": CLASSES[:2]},
+        {"classification": CLASSES[:, None]},
+        {"classification": CLASSES.astype(object)},
+    ],
+    ids=["nan", "beyond-float32", "wrong-length", "two-dimensional", "object"],
+)
+def test_glb_point_cloud_refuses_malformed_arrays(tmp_path, arrays):
+    with pytest.raises(ValueError):
+        _export(_cloud(**arrays), tmp_path / "pkg")
+    assert not any(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("option", ["field", "colormap", "value_range", "unit"])
+def test_glb_point_cloud_refuses_colour_options(tmp_path, option):
+    value = {"value_range": (0.0, 1.0)}.get(option, "magma")
+
+    with pytest.raises(
+        ValueError, match=f"^{option} applies.*a GLB of a PointCloud has no Field"
+    ):
+        _export(_cloud(classification=CLASSES), tmp_path / "pkg", **{option: value})
+    assert not any(tmp_path.iterdir())
+
+
+def test_glb_point_cloud_buffer_views_are_four_byte_aligned(tmp_path):
+    # Five points: an element of 1 or 2 bytes would leave a view unaligned.
+    points = np.vstack([VERTICES, [[319900.0, 6397900.0, 11.0]]])
+    cloud = _cloud(
+        points,
+        classification=np.append(CLASSES, 2),
+        intensity=np.append(INTENSITY, 7),
+    )
+    package, artifact = _export(cloud, tmp_path / "pkg")
+
+    gltf = pygltflib.GLTF2.load(package.path / artifact.path)
+
+    # POSITION, _CLASSIFICATION, _INTENSITY and COLOR_0.
+    assert len(gltf.bufferViews) == 4
+    for view in gltf.bufferViews:
+        assert view.byteOffset % 4 == 0 and view.byteLength % 4 == 0
+
+
+@pytest.mark.parametrize("name", ["pkg", "pkg.dtccpkg"])
+def test_glb_point_cloud_package_reloads_and_reexports(tmp_path, name):
+    cloud = _cloud(classification=CLASSES, intensity=INTENSITY)
+    _, first = _export(cloud, tmp_path / f"first-{name}")
+
+    restored = load_model_package(tmp_path / f"first-{name}")
+    _, second = _export(restored, tmp_path / f"second-{name}")
+
+    assert type(restored) is PointCloud
+    assert np.array_equal(restored.points, VERTICES)
+    assert second.placement == first.placement
+    assert second.sha256 == first.sha256

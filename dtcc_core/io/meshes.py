@@ -23,6 +23,7 @@ from ..model import (
     Field,
     GeometryType,
     Mesh,
+    PointCloud,
     Transform,
     VolumeMesh,
 )
@@ -615,12 +616,17 @@ def _save_gltf_mesh(mesh, path, attributes=None, parts=None):
     to them, so a vertex shared by two parts is written in
     both. All parts are relative to the same translation and share the one
     material.
+
+    A PointCloud, given as ``mesh``, is written the same way as one POINTS
+    primitive (mode 0) of its ``points``, with no indices, no ``parts`` and
+    no material: three.js colours points from ``COLOR_0`` without one.
     """
-    faces = np.asarray(mesh.faces)
-    vertices = np.asarray(mesh.vertices, dtype=np.float64)
-    if faces.size == 0:
+    points = isinstance(mesh, PointCloud)
+    faces = None if points else np.asarray(mesh.faces)
+    vertices = np.asarray(mesh.points if points else mesh.vertices, dtype=np.float64)
+    if not points and faces.size == 0:
         raise ValueError(f"Unable to save mesh to {path}: the mesh has no faces.")
-    if faces.min() < 0 or faces.max() >= len(vertices):
+    if not points and (faces.min() < 0 or faces.max() >= len(vertices)):
         raise ValueError(
             f"Unable to save mesh to {path}: face indices must be in "
             f"[0, {len(vertices) - 1}], the range of the mesh vertices."
@@ -640,7 +646,7 @@ def _save_gltf_mesh(mesh, path, attributes=None, parts=None):
         model.nodes.append(pygltflib.Node(translation=origin.tolist()))
         pieces = []
         model.nodes[0].children = _add_gltf_parts(model, faces, pieces, parts)
-    if "COLOR_0" in extra:
+    if "COLOR_0" in extra and not points:
         masked = (extra["COLOR_0"][:, 3] < 255).any()
         model.materials.append(
             pygltflib.Material(
@@ -670,28 +676,30 @@ def _save_gltf_mesh(mesh, path, attributes=None, parts=None):
         return len(model.accessors) - 1
 
     for part_faces, used in pieces:
-        indices = part_faces.astype(np.uint32).flatten()
         part_positions = positions[used]
-        primitive = pygltflib.Primitive(
-            indices=add(
+        primitive = pygltflib.Primitive()
+        if part_faces is None:
+            primitive.mode = pygltflib.POINTS
+        else:
+            indices = part_faces.astype(np.uint32).flatten()
+            primitive.indices = add(
                 indices,
                 pygltflib.ELEMENT_ARRAY_BUFFER,
                 componentType=pygltflib.UNSIGNED_INT,
                 type=pygltflib.SCALAR,
                 max=[int(indices.max())],
                 min=[int(indices.min())],
-            ),
-            attributes={
-                "POSITION": add(
-                    part_positions,
-                    pygltflib.ARRAY_BUFFER,
-                    componentType=pygltflib.FLOAT,
-                    type=pygltflib.VEC3,
-                    max=part_positions.max(axis=0).tolist(),
-                    min=part_positions.min(axis=0).tolist(),
-                )
-            },
-        )
+            )
+        primitive.attributes = {
+            "POSITION": add(
+                part_positions,
+                pygltflib.ARRAY_BUFFER,
+                componentType=pygltflib.FLOAT,
+                type=pygltflib.VEC3,
+                max=part_positions.max(axis=0).tolist(),
+                min=part_positions.min(axis=0).tolist(),
+            )
+        }
         for name, values in extra.items():
             colour = values.dtype == np.uint8
             primitive.attributes[name] = add(

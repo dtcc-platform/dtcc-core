@@ -36,7 +36,7 @@ and fails when this page differs.
 | `ocean` | - | `SensorCollection` | yes | `geojson` | none | none |
 | `orthophoto` | `raster` | `Raster` | yes | `png`, `tif` | none | none |
 | `orthophoto` | `tiles` | `RasterTileCollection` | yes | none | none | geojson, png, tif: tile collections have no web artifact; use the raster product for imagery |
-| `point_cloud` | - | `PointCloud` | yes | none | none | geojson, png, tif: 3D-only product: no map-placed or RFC 7946 web form |
+| `point_cloud` | - | `PointCloud` | yes | `glb` | glb: point_count_within_cap | geojson, png, tif: 3D-only product: no map-placed or RFC 7946 web form |
 | `printable_city_tiles` | - | `Object` | yes | `geojson` | none | none |
 | `roads` | - | `RoadNetwork` | yes | `geojson` | none | none |
 | `satellite_imagery` | - | `Raster` | yes | `png`, `tif` | none | none |
@@ -76,6 +76,10 @@ and fails when this page differs.
     are built from real terrain or buildings, so their GeoJSON export raises
     `Mesh.to_geojson requires a flat mesh`; request `glb` for them.
     `city_flat_mesh` is flat and exports GeoJSON.
+  - `point_count_within_cap`: the point cloud holds at most 2,000,000 points,
+    so that one GLB stays a job-sized download (24 MB of positions, 48 MB
+    with classification, intensity and colours). A larger cloud is
+    refused; no GLB is written.
   - `translation_only_root_transform`: the slice's root transform is a pure
     translation. Rotation, shear or scale is refused for PNG and GeoTIFF.
   - `slice_axis=z`: the slice plane is horizontal, the default.
@@ -202,16 +206,17 @@ size and SHA-256 digest before use.
 ### GLB
 
 `terrain_surface_mesh` with `product="mesh"`, `city_surface_mesh`,
-`city_flat_mesh`, `buildings` and `city` offer it. Export needs a non-empty
-mesh, or a building with LOD1, LOD2 or LOD3 MultiSurface geometry (for a
-City, a terrain mesh or such a building), finite vertices and a projected
-CRS; otherwise it raises before anything is written.
+`city_flat_mesh`, `buildings`, `city` and `point_cloud` offer it. Export needs
+a non-empty mesh, or a building with LOD1, LOD2 or LOD3 MultiSurface geometry
+(for a City, a terrain mesh or such a building), or a point cloud of at most
+2,000,000 points, finite vertices and a projected CRS; otherwise it raises
+before anything is written.
 
 1. The manifest entry has `format` `glb`, `media_type` `model/gltf-binary`,
    `data_kind` `mesh`, and `crs` and `bounds` null. `placement` holds `crs`,
    `origin` `[x, y, z]` and `bounds` `[minx, miny, minz, maxx, maxy, maxz]` in
-   that CRS with z up, and `bounds_wgs84`. A GLB of a Mesh without Fields has
-   no `rendering`.
+   that CRS with z up, and `bounds_wgs84`. A GLB of a Mesh without Fields,
+   or of a point cloud, has no `rendering`.
 2. The file is glTF 2.0 binary in metres, right-handed and y-up:
    `(x, y, z) = (east - Ox, up - Oz, -(north - Oy))` for origin `O`. One node
    carries the mesh; its `translation` is the origin in that y-up frame, and
@@ -245,6 +250,20 @@ CRS; otherwise it raises before anything is written.
    GLB has them, when at least one building is written. `placement` covers
    both. A City has no Field colouring. Trees, other City children, other
    terrains and terrain rasters are not written, and no warning names them.
+   A `point_cloud` GLB has one node with one POINTS primitive (mode 0): no
+   indices, no normals and no material, one vertex per point. `placement`
+   covers every point. A classification and an intensity, one value per point,
+   are written raw as float32 `_CLASSIFICATION` and `_INTENSITY`, exact for
+   integers up to 2^24 (16,777,216); three.js exposes them lowercased, as
+   `geometry.attributes._classification` and `_intensity`. With a
+   classification, `COLOR_0` (normalized RGBA8, linear RGB, alpha 255) gives
+   each point the colour of its ASPRS LAS 1.4 standard class, for example
+   ground `#a0522d`, building `#e6cc79`, water `#1e88e5`, rail `#212121` and
+   bridge deck `#3949ab` in sRGB; any other class value, such as 8 or 12
+   (reserved in LAS 1.4), is cyan `#00bcd4`. Without one there is no
+   `COLOR_0`. `GLTFLoader` draws the points with a `PointsMaterial` that uses
+   the vertex colours, one pixel wide. Return numbers are not written. A point
+   cloud takes no Field options.
 3. Load it with three.js `GLTFLoader`. GLBs in the same CRS line up when each
    is offset by one shared origin: subtract one file's root translation, or
    `placement.origin` mapped to `[x, z, -y]`. Use flat shading or

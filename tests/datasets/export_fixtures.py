@@ -24,6 +24,7 @@ from affine import Affine
 import dtcc_core.datasets as datasets
 from dtcc_core.builder import building_from_footprint
 from dtcc_core.datasets import attach_dataset_context
+from dtcc_core.datasets.package import _GLB_POINT_CAP
 from dtcc_core.datasets.printable_city_tiles import _layout, _realization
 from dtcc_core.io._http import Request, Response
 from dtcc_core.model import (
@@ -273,14 +274,17 @@ def _volume_mesh(variant, directory):
 
 
 def _point_cloud(variant, directory):
+    """Three classified points; point_count_within_cap repeats them past the cap."""
     if variant == "empty":
         return PointCloud()
-    if variant != "populated":
+    if variant not in ("populated", "point_count_within_cap"):
         _unknown(variant)
-    return PointCloud(
-        points=np.array([[X0, Y0, 1.0], [X0 + 1, Y0, 2.0], [X0, Y0 + 1, 3.0]]),
-        classification=np.array([2, 2, 5], dtype=np.uint8),
-    )
+    points = np.array([[X0, Y0, 1.0], [X0 + 1, Y0, 2.0], [X0, Y0 + 1, 3.0]])
+    classification = np.array([2, 2, 5], dtype=np.uint8)
+    if variant == "point_count_within_cap":
+        index = np.resize(np.arange(len(points)), _GLB_POINT_CAP + 1)
+        points, classification = points[index], classification[index]
+    return PointCloud(points=points, classification=classification)
 
 
 def _height_raster(variant, directory):
@@ -413,6 +417,7 @@ def _smoke(product):
 
 # The constraint keys each product's fixture can violate.
 VIOLATIONS = {
+    ("point_cloud", None): {"point_count_within_cap"},
     ("terrain_surface_mesh", "mesh"): {"flat_in_exported_frame"},
     ("city_surface_mesh", None): {"flat_in_exported_frame"},
     ("city_flat_mesh", None): {"flat_in_exported_frame"},
