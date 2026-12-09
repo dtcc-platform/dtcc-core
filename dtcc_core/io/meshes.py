@@ -24,6 +24,7 @@ from ..model import (
     GeometryType,
     Mesh,
     PointCloud,
+    StreamlineCollection,
     Transform,
     VolumeMesh,
 )
@@ -586,6 +587,32 @@ def _add_gltf_parts(model, faces, pieces, parts):
     return indices
 
 
+def _gltf_geometry(mesh, colours=None):
+    """Return the float64 vertices, index rows and primitive mode of ``mesh``.
+
+    A Mesh gives its vertices and faces, as TRIANGLES. A PointCloud gives its
+    points and no index rows (None), as POINTS. A StreamlineCollection gives
+    the vertices of its lines in line order and one row ``(i, i + 1)`` per
+    pair of consecutive vertices of a line, as LINES, leaving out each pair
+    with a vertex whose alpha in ``colours`` (its ``COLOR_0``) is below 255.
+    """
+    if isinstance(mesh, PointCloud):
+        return np.asarray(mesh.points, dtype=np.float64), None, pygltflib.POINTS
+    if isinstance(mesh, StreamlineCollection):
+        vertices = np.vstack(
+            [np.asarray(line.vertices, dtype=np.float64) for line in mesh.lines]
+        )
+        ends = np.cumsum([len(line.vertices) for line in mesh.lines]) - 1
+        # Every vertex but the last of its line starts a segment.
+        starts = np.setdiff1d(np.arange(len(vertices)), ends)
+        pairs = np.column_stack([starts, starts + 1])
+        if colours is not None:
+            pairs = pairs[(colours[pairs, 3] == 255).all(axis=1)]
+        return vertices, pairs, pygltflib.LINES
+    vertices = np.asarray(mesh.vertices, dtype=np.float64)
+    return vertices, np.asarray(mesh.faces), pygltflib.TRIANGLES
+
+
 def _save_gltf_mesh(mesh, path, attributes=None, parts=None):
     """Save a triangle mesh as glTF 2.0 (.gltf with a .bin file, or .glb).
 
@@ -620,10 +647,17 @@ def _save_gltf_mesh(mesh, path, attributes=None, parts=None):
     A PointCloud, given as ``mesh``, is written the same way as one POINTS
     primitive (mode 0) of its ``points``, with no indices, no ``parts`` and
     no material: three.js colours points from ``COLOR_0`` without one.
+
+    A StreamlineCollection, given as ``mesh``, is written the same way as one
+    LINES primitive (mode 1) of the vertices of its ``lines``, in line order,
+    with no ``parts``. Its uint32 indices are pairs ``(i, i + 1)`` joining
+    consecutive vertices of each line, never two lines, and no pair touches a
+    vertex whose ``COLOR_0`` alpha is below 255; such a vertex stays in
+    POSITION and the attributes. Lines have no material: three.js draws them
+    unlit and colours them from ``COLOR_0`` without one.
     """
-    points = isinstance(mesh, PointCloud)
-    faces = None if points else np.asarray(mesh.faces)
-    vertices = np.asarray(mesh.points if points else mesh.vertices, dtype=np.float64)
+    vertices, faces, mode = _gltf_geometry(mesh, (attributes or {}).get("COLOR_0"))
+    points = faces is None
     if not points and faces.size == 0:
         raise ValueError(f"Unable to save mesh to {path}: the mesh has no faces.")
     if not points and (faces.min() < 0 or faces.max() >= len(vertices)):
@@ -646,7 +680,7 @@ def _save_gltf_mesh(mesh, path, attributes=None, parts=None):
         model.nodes.append(pygltflib.Node(translation=origin.tolist()))
         pieces = []
         model.nodes[0].children = _add_gltf_parts(model, faces, pieces, parts)
-    if "COLOR_0" in extra and not points:
+    if "COLOR_0" in extra and mode == pygltflib.TRIANGLES:
         masked = (extra["COLOR_0"][:, 3] < 255).any()
         model.materials.append(
             pygltflib.Material(
@@ -677,10 +711,8 @@ def _save_gltf_mesh(mesh, path, attributes=None, parts=None):
 
     for part_faces, used in pieces:
         part_positions = positions[used]
-        primitive = pygltflib.Primitive()
-        if part_faces is None:
-            primitive.mode = pygltflib.POINTS
-        else:
+        primitive = pygltflib.Primitive(mode=mode)
+        if part_faces is not None:
             indices = part_faces.astype(np.uint32).flatten()
             primitive.indices = add(
                 indices,

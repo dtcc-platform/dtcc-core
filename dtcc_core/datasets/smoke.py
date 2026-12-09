@@ -353,11 +353,17 @@ class SmokeDataset(DatasetDescriptor):
         {
             "product": "streamlines",
             "canonical": True,
-            "web_formats": ["geojson"],
+            "web_formats": ["geojson", "glb"],
             "constraints": {
                 "geojson": {"arguments": {}, "preconditions": ["crs_resolvable"]},
+                "glb": {"arguments": {}, "preconditions": ["crs_resolvable"]},
             },
-            "options": {},
+            "options": {
+                "field": {"formats": ["glb"], "default": "speed"},
+                "colormap": {"formats": ["glb"], "default": "viridis"},
+                "value_range": {"formats": ["glb"], "default": "valid min/max"},
+                "unit": {"formats": ["glb"], "default": "Field unit"},
+            },
             "exclusions": [],
         },
     ]

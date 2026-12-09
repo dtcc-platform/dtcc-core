@@ -357,19 +357,25 @@ def _write_directory_package(
     )
     manifest = context.manifest(artifacts=list(artifacts))
     if canonical_data is not None:
+        from ..model import StreamlineCollection
         from ..model.exchange import VERSION
 
         manifest.schema_version = CANONICAL_MANIFEST_VERSION
         manifest.health = context.health
         manifest.warnings = list(context.warnings)
-        if mesh_artifact is not None and mesh_artifact[4] is not None:
+        if mesh_artifact is not None and (
+            mesh_artifact[4] is not None or isinstance(obj, StreamlineCollection)
+        ):
             # A restored context can carry the count of an earlier export.
+            suffix = (
+                _SHORT_STREAMLINES
+                if isinstance(obj, StreamlineCollection)
+                else _UNMESHED_BUILDINGS
+            )
             manifest.warnings = [
                 text
                 for text in manifest.warnings
-                if not re.fullmatch(
-                    r"\d+ of \d+" + re.escape(_UNMESHED_BUILDINGS), text
-                )
+                if not re.fullmatch(r"\d+ of \d+" + re.escape(suffix), text)
             ] + mesh_artifact[5]
         for artifact in artifacts:
             if artifact.path == CANONICAL_ARTIFACT:
@@ -475,7 +481,10 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
     ``_glb_city_parts``, and is geometry only. A Mesh has no parts here.
     A PointCloud of at most ``_GLB_POINT_CAP`` points takes the attributes
     of ``_glb_point_attributes`` and has no rendering; a larger one raises
-    first. Without Fields the GLB of a Mesh is geometry
+    first. A StreamlineCollection becomes the lines and joined vertex Fields
+    of ``_glb_lines``, and its lines left out are counted in one warning, as
+    buildings are; its Fields are written as a Mesh's vertex Fields are.
+    Without Fields the GLB of a Mesh or StreamlineCollection is geometry
     only, with no attributes and no rendering. Otherwise one Field, selected
     by ``field`` as for PNG, is written as a raw float32 attribute
     ``_<NAME>`` and as ``COLOR_0``, mapped through ``colormap`` over
@@ -489,9 +498,12 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
     three components are stored in glTF's y-up node frame, as POSITION is,
     and two stay ``(east, north)`` in the model frame. Non-finite values are
     written as 0.0 with ``COLOR_0`` alpha 0; a vector with any non-finite
-    component is written as 0.0 in every component. An empty mesh,
-    collection or City, non-finite vertices, a model without a projected CRS
-    and an option that does not apply raise before anything is written.
+    component is written as 0.0 in every component, and a line segment that
+    touches it is not written. An empty mesh, collection or City, a
+    StreamlineCollection without a line of two or more vertices, or without
+    a segment between two finite values of the Field, non-finite vertices, a
+    model without a projected CRS and an option that does not apply raise
+    before anything is written.
     """
     import re
 
@@ -500,8 +512,8 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
     from pyproj import CRS
 
     from ..io.geojson import exported_coordinates, resolve_source_crs
-    from ..io.meshes import _Z_UP_TO_Y_UP
-    from ..model import BuildingCollection, City, Mesh, PointCloud
+    from ..io.meshes import _Z_UP_TO_Y_UP, _gltf_geometry
+    from ..model import BuildingCollection, City, Mesh, PointCloud, StreamlineCollection
     from ..model.geometry.field_slice import _field_labels, _field_rows
 
     if band is not None:
@@ -514,6 +526,7 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
         )
     model = exported_coordinates(obj)
     mesh, parts, sources, notes = model, None, [], []
+    lines = isinstance(model, StreamlineCollection)
     if isinstance(model, (BuildingCollection, City)):
         mesh, parts, sources = _glb_building_parts(model.buildings)
         if len(parts) < len(model.buildings):
@@ -521,8 +534,15 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
             notes = [f"{count - len(parts)} of {count}{_UNMESHED_BUILDINGS}"]
     if isinstance(model, City):
         mesh, parts = _glb_city_parts(model, mesh, parts, sources)
-    coordinates = model.points if points else mesh.vertices
-    if len(coordinates) == 0 or (not points and len(mesh.faces) == 0):
+    if lines:
+        # Every line declares its CRS, written or not, as for GeoJSON.
+        sources = model.lines
+        mesh, fields, notes = _glb_lines(model)
+        coordinates = np.vstack([np.empty((0, 3)), *(m.vertices for m in mesh.lines)])
+    else:
+        fields = [] if points else mesh.fields
+        coordinates = model.points if points else mesh.vertices
+    if len(coordinates) == 0 or (not points and not lines and len(mesh.faces) == 0):
         reason = (
             ""
             if parts is None
@@ -530,6 +550,8 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
         )
         if isinstance(model, City):
             reason = ": it has no terrain mesh, and" + reason[1:]
+        if lines:
+            reason = ": no streamline has two or more vertices"
         raise ValueError(
             f"Cannot write an empty {type(obj).__name__} as a canonical GLB{reason}"
         )
@@ -540,29 +562,31 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
         raise ValueError(
             f"Canonical GLB export requires a projected CRS in metres, not {crs!r}"
         )
-    if points or not mesh.fields:
+    kind = type(obj).__name__
+    if not fields:
         options = dict(
             field=field, colormap=colormap, value_range=value_range, unit=unit
         )
         given = [name for name, value in options.items() if value is not None]
         if given:
             reason = (
-                "this Mesh has none"
-                if isinstance(model, Mesh)
-                else f"a GLB of a {type(obj).__name__} has no Field colouring"
+                f"this {kind} has none"
+                if isinstance(model, (Mesh, StreamlineCollection))
+                else f"a GLB of a {kind} has no Field colouring"
             )
             raise ValueError(
-                f"{', '.join(given)} applies to a GLB of a Mesh with Fields; {reason}"
+                f"{', '.join(given)} applies to a GLB of a Mesh or "
+                f"StreamlineCollection with Fields; {reason}"
             )
         attributes = _glb_point_attributes(model) if points else {}
         return mesh, crs, attributes, None, parts, notes
 
-    names = [item.name for item in mesh.fields]
+    names = [item.name for item in fields]
     if field is None and len(names) > 1:
         field = _glb_field_default(obj, names)
     if field is None:
         if len(names) > 1:
-            raise ValueError(f"field is required for a Mesh with Fields {names}")
+            raise ValueError(f"field is required for a {kind} with Fields {names}")
         # The only Field is taken by its full name, even one containing ":".
         field = name = names[0]
         separator = component = ""
@@ -573,15 +597,18 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
     if not field:
         raise ValueError("A GLB attribute is named after the Field; its name is empty")
     if name not in names:
-        raise ValueError(f"Mesh has no field named {name!r}.")
-    item = mesh.fields[names.index(name)]
-    counts = {"vertex": len(mesh.vertices), "face": len(mesh.faces)}
+        raise ValueError(f"{kind} has no field named {name!r}.")
+    item = fields[names.index(name)]
+    counts = {"vertex": len(coordinates)}
+    if not lines:
+        counts["face"] = len(mesh.faces)
     if item.association not in counts:
         raise ValueError(
             f"Field '{name}' has association {item.association!r}; "
-            "a GLB takes a vertex or face Field"
+            f"a GLB takes a {' or '.join(counts)} Field"
         )
-    linear = obj.transform.affine[:3, :3]
+    # A StreamlineCollection has no root transform.
+    linear = np.eye(3) if lines else obj.transform.affine[:3, :3]
     linear = None if np.array_equal(linear, np.eye(3)) else linear
     rows = _field_rows(item, counts[item.association], item.association, linear)
     labels = _field_labels(item).get(f"{name}_components", [])
@@ -628,6 +655,11 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
     colours = np.zeros((len(rows), 4), dtype=np.uint8)
     colours[valid, :3] = np.rint(linear_rgb[valid] * 255)
     colours[valid, 3] = 255
+    if lines and len(_gltf_geometry(mesh, colours)[1]) == 0:
+        raise ValueError(
+            f"Cannot draw Field '{name}' on the streamlines as a GLB: every "
+            "segment has a vertex with a non-finite value"
+        )
     if values.shape[1] == 3:
         # A whole 3-component vector is stored in the node frame, as POSITION
         # is; a 2-component one stays (east, north) in the model frame.
@@ -641,7 +673,7 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
             markers=mesh.markers,
         )
         raw, colours = np.repeat(raw, 3, axis=0), np.repeat(colours, 3, axis=0)
-    return mesh, crs, {attribute: raw, "COLOR_0": colours}, rendering, None, []
+    return mesh, crs, {attribute: raw, "COLOR_0": colours}, rendering, None, notes
 
 
 def _linear_rgb(srgb):
@@ -655,6 +687,9 @@ def _linear_rgb(srgb):
 _UNMESHED_BUILDINGS = (
     " buildings have no LOD1, LOD2 or LOD3 MultiSurface geometry to mesh"
 )
+
+# Ends the manifest warning that counts the streamlines a GLB leaves out.
+_SHORT_STREAMLINES = " streamlines have fewer than two vertices"
 
 # The most points a canonical GLB of a PointCloud holds: the point_cloud
 # Dataset's point_count_within_cap precondition.
@@ -830,6 +865,64 @@ def _glb_city_parts(city, buildings, parts, sources):
     return mesh, groups
 
 
+def _glb_lines(collection):
+    """Return the written lines of ``collection``, their Fields and warnings.
+
+    The collection is in its exported frame. The lines written are those
+    with two or more vertices, returned as a StreamlineCollection holding
+    only them; the others are counted in one warning. Each written line must
+    have 3-D vertices and carry the same Fields, in the same order, with the
+    same name, ``dim``, association and unit. Each vertex Field is returned
+    with its values joined in line order; any other Field is returned
+    without values, for selection to refuse.
+    """
+    import numpy as np
+
+    from ..model import Field, StreamlineCollection
+    from ..model.geometry.field_slice import _field_rows
+
+    written, signatures, notes = [], [], []
+    for index, line in enumerate(collection.lines):
+        if len(line.vertices) < 2:
+            continue
+        if np.ndim(line.vertices) != 2 or np.shape(line.vertices)[1] != 3:
+            raise ValueError(
+                "Canonical GLB export requires 3-D streamline vertices; "
+                f"line {index} has vertices of shape {np.shape(line.vertices)}"
+            )
+        signatures.append([(f.name, f.dim, f.association, f.unit) for f in line.fields])
+        if signatures[-1] != signatures[0]:
+            raise ValueError(
+                "Canonical GLB export requires every streamline to carry the same "
+                f"Fields (name, dim, association and unit); line {index} has "
+                f"{signatures[-1]}, not {signatures[0]}"
+            )
+        written.append(line)
+    count = len(collection.lines)
+    if len(written) < count:
+        notes = [f"{count - len(written)} of {count}{_SHORT_STREAMLINES}"]
+    fields = []
+    for index, item in enumerate(written[0].fields if written else []):
+        values = np.empty(0)
+        if item.association == "vertex":
+            values = np.vstack(
+                [
+                    _field_rows(line.fields[index], len(line.vertices), "vertex")
+                    for line in written
+                ]
+            )
+        fields.append(
+            Field(
+                name=item.name,
+                unit=item.unit,
+                values=values,
+                dim=item.dim,
+                association=item.association,
+            )
+        )
+    return StreamlineCollection(lines=written), fields, notes
+
+
 def _glb_field_default(obj, names):
     """Return the glb ``field`` default of ``obj``'s Dataset export entry.
 
@@ -866,21 +959,27 @@ def _write_glb_artifact(
     Without them, a mesh with one marker per face, some negative (ground) and
     some not, is split into two child nodes: ``terrain``, the faces with
     negative markers, then ``buildings``, the rest. Any other mesh is one
-    node. A PointCloud ``mesh`` is written as points. Returns the placement in
-    ``crs``, spelled as pyproj writes it (``EPSG:3006`` for ``epsg:3006``):
-    ``bounds`` and ``bounds_wgs84`` cover the vertices that faces use, or
-    every point, and ``origin`` is the root translation the writer chose.
+    node. A PointCloud ``mesh`` is written as points, and a
+    StreamlineCollection as lines. Returns the placement in ``crs``, spelled
+    as pyproj writes it (``EPSG:3006`` for ``epsg:3006``): ``bounds`` and
+    ``bounds_wgs84`` cover the vertices that faces or written line segments
+    use, or every point, and ``origin`` is the root translation the writer
+    chose.
     """
     import numpy as np
     from pyproj import CRS
     from rasterio.warp import transform_bounds
 
-    from ..io.meshes import _save_gltf_mesh
-    from ..model import PointCloud
+    from ..io.meshes import _gltf_geometry, _save_gltf_mesh
+    from ..model import PointCloud, StreamlineCollection
 
     if isinstance(mesh, PointCloud):
         origin = _save_gltf_mesh(mesh, path, attributes)
         vertices = np.asarray(mesh.points, dtype=np.float64)
+    elif isinstance(mesh, StreamlineCollection):
+        origin = _save_gltf_mesh(mesh, path, attributes)
+        vertices, pairs, _ = _gltf_geometry(mesh, attributes.get("COLOR_0"))
+        vertices = vertices[np.unique(pairs)]
     else:
         markers = np.asarray(mesh.markers)
         ground = markers < 0

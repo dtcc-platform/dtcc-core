@@ -32,11 +32,13 @@ from dtcc_core.model import (
     Field,
     FieldSlice,
     GeometryType,
+    LineString,
     Mesh,
     MultiSurface,
     PointCloud,
     Raster,
     SemanticRegion,
+    StreamlineCollection,
     Surface,
     VolumeMesh,
 )
@@ -2137,3 +2139,465 @@ def test_glb_point_cloud_package_reloads_and_reexports(tmp_path, name):
     assert np.array_equal(restored.points, VERTICES)
     assert second.placement == first.placement
     assert second.sha256 == first.sha256
+
+
+# Streamlines
+
+# Two lines spanning BOUNDS, of three and four vertices, and a one-vertex line
+# outside BOUNDS that is too short to draw.
+LINE_A = VERTICES[[0, 1, 2]]
+LINE_B = np.vstack([[319890.0, 6397890.0, 11.0], VERTICES[[3, 0, 1]]])
+SHORT = UNUSED
+SPEED_A, SPEED_SHORT, SPEED_B = [1.0, 2.0, 3.0], [9.0], [4.0, 5.0, 6.0, 7.0]
+SHORT_LINES = " streamlines have fewer than two vertices"
+SMOKE_STREAMLINES = dict(
+    product="streamlines",
+    bounds=(319845.0, 6397785.0, 320095.0, 6398035.0),
+    resolution=4,
+    streamline_count=4,
+    streamline_steps=20,
+)
+
+
+def _line(vertices, unit="m/s", **fields):
+    """A LineString with one vertex Field per keyword, its dim from the shape."""
+    line = LineString(vertices=np.asarray(vertices, dtype=float))
+    for name, values in fields.items():
+        values = np.asarray(values, dtype=float)
+        dim = 1 if values.ndim == 1 else values.shape[1]
+        line.fields.append(
+            Field(name=name, unit=unit, values=values, dim=dim, association="vertex")
+        )
+    return line
+
+
+def _streamlines(*lines, crs="EPSG:3006", context_crs=None):
+    collection = _attach(
+        StreamlineCollection(lines=list(lines), crs=crs), datasets.smoke
+    )
+    if context_crs is not None:
+        collection.dataset_context.metadata.crs = context_crs
+    return collection
+
+
+def _speed_lines(a=SPEED_A, b=SPEED_B):
+    return _streamlines(
+        _line(LINE_A, speed=a), _line(SHORT, speed=SPEED_SHORT), _line(LINE_B, speed=b)
+    )
+
+
+def _smoke_streamlines():
+    return datasets.smoke(**SMOKE_STREAMLINES)
+
+
+def _joined(collection, name):
+    """The values of Field ``name`` over the lines of two or more vertices."""
+    return np.vstack(
+        [
+            item.values.reshape(len(line.vertices), -1)
+            for line in collection.lines
+            if len(line.vertices) > 1
+            for item in line.fields
+            if item.name == name
+        ]
+    )
+
+
+def test_glb_streamlines_are_one_lines_primitive(tmp_path):
+    collection = _streamlines(_line(LINE_A), _line(SHORT), _line(LINE_B))
+    package, artifact = _export(collection, tmp_path / "pkg")
+
+    gltf, primitive, arrays = _read_glb(package, artifact)
+
+    assert gltf.scenes[gltf.scene].nodes == [0]
+    [root] = gltf.nodes
+    assert root.mesh == 0 and not root.children
+    assert primitive.mode == pygltflib.LINES
+    assert set(arrays) == {"POSITION", "indices"}
+    assert primitive.material is None and not gltf.materials
+    assert artifact.rendering is None
+    assert gltf.accessors[primitive.indices].componentType == pygltflib.UNSIGNED_INT
+    # 2 x ((3 - 1) + (4 - 1)): pairs inside each line, none from 2 to 3.
+    pairs = arrays["indices"].reshape(-1, 2)
+    assert pairs.tolist() == [[0, 1], [1, 2], [3, 4], [4, 5], [5, 6]]
+    assert _restored(root, arrays) == pytest.approx(
+        np.vstack([LINE_A, LINE_B]), abs=1e-3
+    )
+
+
+def test_glb_streamline_field_is_joined_in_line_order(tmp_path):
+    package, artifact = _export(_speed_lines(), tmp_path / "pkg", value_range=(2, 6))
+
+    gltf, primitive, arrays = _read_glb(package, artifact)
+
+    assert artifact.rendering == MeshRendering(
+        field="speed",
+        unit="m/s",
+        value_range=[2.0, 6.0],
+        colormap="viridis",
+        attribute="_SPEED",
+    )
+    assert arrays["_SPEED"][:, 0].tolist() == SPEED_A + SPEED_B
+    low, high = _linear_colour("viridis", 0.0), _linear_colour("viridis", 1.0)
+    colours = arrays["COLOR_0"].tolist()
+    assert colours[:2] == [low, low] and colours[-2:] == [high, high]
+    # Lines are unlit and coloured without a material.
+    assert primitive.material is None and not gltf.materials
+
+
+@pytest.mark.parametrize("bad", [np.nan, np.inf])
+@pytest.mark.parametrize(
+    "a, b, pairs",
+    [
+        # A's three vertices are 0-2 and B's four 3-6; the short line is skipped.
+        ("bad", None, [[1, 2], [3, 4], [4, 5], [5, 6]]),
+        (None, 1, [[0, 1], [1, 2], [5, 6]]),
+        (None, 3, [[0, 1], [1, 2], [3, 4], [4, 5]]),
+    ],
+    ids=["start", "middle", "end"],
+)
+def test_glb_streamline_segments_touching_an_invalid_value_are_left_out(
+    tmp_path, bad, a, b, pairs
+):
+    speed_a, speed_b = list(SPEED_A), list(SPEED_B)
+    if a is not None:
+        speed_a[0] = bad
+    if b is not None:
+        speed_b[b] = bad
+    invalid = [0] if a is not None else [3 + b]
+    package, artifact = _export(_speed_lines(speed_a, speed_b), tmp_path / "pkg")
+
+    gltf, primitive, arrays = _read_glb(package, artifact)
+
+    assert arrays["indices"].reshape(-1, 2).tolist() == pairs
+    assert not np.isin(arrays["indices"], invalid).any()
+    # The invalid vertex stays, with 0.0 and alpha 0 as the mask.
+    assert len(arrays["POSITION"]) == 7
+    assert arrays["_SPEED"][invalid, 0].tolist() == [0.0]
+    assert arrays["COLOR_0"][invalid].tolist() == [[0, 0, 0, 0]]
+    assert (np.delete(arrays["COLOR_0"][:, 3], invalid) == 255).all()
+    assert primitive.material is None and not gltf.materials
+    assert artifact.rendering.value_range == [
+        min(v for v in speed_a + speed_b if np.isfinite(v)),
+        max(v for v in speed_a + speed_b if np.isfinite(v)),
+    ]
+
+
+# Six vertices along the diagonal of BOUNDS.
+LONG = np.linspace(VERTICES[0], VERTICES[3], 6)
+
+
+@pytest.mark.parametrize(
+    "lines, pairs",
+    [
+        # (1, 2), (2, 3) and (3, 4) touch the two invalid values.
+        ([(LONG, [1.0, 2.0, np.nan, np.inf, 5.0, 6.0])], [[0, 1], [4, 5]]),
+        # The two-vertex line, vertices 3 and 4, has no valid segment.
+        ([(LINE_A, SPEED_A), (VERTICES[[0, 3]], [np.nan, 4.0])], [[0, 1], [1, 2]]),
+    ],
+    ids=["adjacent", "two-vertex-line"],
+)
+def test_glb_streamline_invalid_values_leave_out_their_segments(tmp_path, lines, pairs):
+    collection = _streamlines(*(_line(vertices, speed=s) for vertices, s in lines))
+    speed = np.concatenate([s for _, s in lines])
+    valid = np.isfinite(speed)
+
+    package, artifact = _export(collection, tmp_path / "pkg")
+
+    gltf, primitive, arrays = _read_glb(package, artifact)
+    assert arrays["indices"].reshape(-1, 2).tolist() == pairs
+    assert not np.isin(arrays["indices"], np.flatnonzero(~valid)).any()
+    assert arrays["_SPEED"][:, 0].tolist() == np.where(valid, speed, 0.0).tolist()
+    assert arrays["COLOR_0"][:, 3].tolist() == np.where(valid, 255, 0).tolist()
+    assert primitive.material is None and not gltf.materials
+
+
+def test_glb_streamline_vector_with_an_invalid_component_masks_the_vertex(tmp_path):
+    velocity_b = np.arange(1.0, 13.0).reshape(4, 3)
+    velocity_b[1, 2] = np.nan
+    collection = _streamlines(
+        _line(LINE_A, velocity=np.ones((3, 3))), _line(LINE_B, velocity=velocity_b)
+    )
+
+    package, artifact = _export(collection, tmp_path / "pkg", field="velocity")
+
+    gltf, primitive, arrays = _read_glb(package, artifact)
+    # B's second vertex is 4: (3, 4) and (4, 5) are left out.
+    assert arrays["indices"].reshape(-1, 2).tolist() == [[0, 1], [1, 2], [5, 6]]
+    assert arrays["_VELOCITY"][4].tolist() == [0.0, 0.0, 0.0]
+    assert arrays["COLOR_0"][4].tolist() == [0, 0, 0, 0]
+    assert np.delete(arrays["COLOR_0"][:, 3], 4).tolist() == [255] * 6
+    assert primitive.material is None and not gltf.materials
+
+
+def test_glb_streamline_placement_covers_the_segments_written(tmp_path):
+    # B's second vertex (the top corner of BOUNDS) is invalid, which leaves
+    # B's first vertex without a segment too; only LINE_A's box is drawn.
+    package, artifact = _export(
+        _speed_lines(b=[4.0, np.nan, 6.0, 7.0]), tmp_path / "pkg"
+    )
+
+    assert artifact.placement.bounds == [*LINE_A.min(axis=0), *LINE_A.max(axis=0)]
+    # The origin stays the root translation, the centre of every vertex.
+    assert artifact.placement.origin == [319900.0, 6397905.0, 15.0]
+    gltf, root = _read_tree(package, artifact)
+    x, y, z = artifact.placement.origin
+    assert root.translation == [x, z, -y]
+
+
+def test_glb_streamlines_default_to_the_declared_field(tmp_path):
+    collection = _smoke_streamlines()
+    assert collection.field_names == ["velocity", "speed", "pressure"]
+
+    package, artifact = _export(collection, tmp_path / "pkg")
+
+    _, _, arrays = _read_glb(package, artifact)
+    assert artifact.rendering.field == "speed"
+    assert artifact.rendering.attribute == "_SPEED"
+    assert set(arrays) == {"POSITION", "COLOR_0", "_SPEED", "indices"}
+    assert arrays["_SPEED"] == pytest.approx(_joined(collection, "speed"))
+
+
+def test_glb_streamlines_explicit_field_wins(tmp_path):
+    collection = _smoke_streamlines()
+
+    package, artifact = _export(collection, tmp_path / "pkg", field="pressure")
+
+    _, _, arrays = _read_glb(package, artifact)
+    assert artifact.rendering.attribute == "_PRESSURE"
+    assert arrays["_PRESSURE"] == pytest.approx(_joined(collection, "pressure"))
+
+
+def test_glb_streamline_vectors_take_the_mesh_frames(tmp_path):
+    collection = _smoke_streamlines()
+    velocity = _joined(collection, "velocity")
+
+    whole, whole_artifact = _export(collection, tmp_path / "whole", field="velocity")
+    gltf, primitive, arrays = _read_glb(whole, whole_artifact)
+    assert gltf.accessors[primitive.attributes._VELOCITY].type == "VEC3"
+    assert _model_frame(arrays["_VELOCITY"]) == pytest.approx(velocity, rel=1e-6)
+
+    part, part_artifact = _export(collection, tmp_path / "part", field="velocity:u")
+    gltf, primitive, arrays = _read_glb(part, part_artifact)
+    assert gltf.accessors[primitive.attributes._VELOCITY_U].type == "SCALAR"
+    assert arrays["_VELOCITY_U"][:, 0] == pytest.approx(velocity[:, 0], rel=1e-6)
+
+
+@pytest.mark.parametrize("option", ["field", "colormap", "value_range", "unit"])
+def test_glb_streamlines_without_fields_refuse_colour_options(tmp_path, option):
+    value = {"value_range": (0.0, 1.0)}.get(option, "magma")
+    collection = _streamlines(_line(LINE_A), _line(LINE_B))
+
+    with pytest.raises(
+        ValueError, match=f"^{option} applies.*this StreamlineCollection has none"
+    ):
+        _export(collection, tmp_path / "pkg", **{option: value})
+    assert not any(tmp_path.iterdir())
+
+
+def test_glb_streamlines_skip_short_lines_with_one_warning(tmp_path):
+    package, _ = _export(_speed_lines(), tmp_path / "first")
+    assert package.manifest.warnings == [f"1 of 3{SHORT_LINES}"]
+
+    restored = load_model_package(tmp_path / "first")
+    assert [len(line.vertices) for line in restored.lines] == [3, 1, 4]
+    again, _ = _export(restored, tmp_path / "again")
+    assert again.manifest.warnings == [f"1 of 3{SHORT_LINES}"]
+
+    restored.lines.append(_line(SHORT, speed=SPEED_SHORT))
+    restored.dataset_context.warnings.insert(0, f"upstream: 2{SHORT_LINES}")
+    more, _ = _export(restored, tmp_path / "more")
+    assert more.manifest.warnings == [
+        f"upstream: 2{SHORT_LINES}",
+        f"2 of 4{SHORT_LINES}",
+    ]
+
+
+def test_glb_streamlines_without_short_lines_have_no_warning(tmp_path):
+    package, _ = _export(_smoke_streamlines(), tmp_path / "pkg")
+
+    assert package.manifest.warnings == []
+
+
+def _moved_line():
+    line = _line(LINE_B)
+    line.transform.affine[0, 3] = 100.0
+    return _streamlines(_line(LINE_A), line)
+
+
+@pytest.mark.parametrize(
+    "make, options, message",
+    [
+        (lambda: _streamlines(), {}, "empty StreamlineCollection"),
+        (
+            lambda: _streamlines(_line(SHORT), _line(SHORT)),
+            {},
+            "empty StreamlineCollection as a canonical GLB: no streamline has two",
+        ),
+        (
+            lambda: _streamlines(_line(np.where(LINE_A == 14.0, np.nan, LINE_A))),
+            {},
+            "finite vertex",
+        ),
+        (
+            lambda: _streamlines(_line(LINE_A), crs=None, context_crs=[]),
+            {},
+            "source CRS",
+        ),
+        (
+            lambda: _streamlines(_line(LINE_A), crs="EPSG:4326"),
+            {},
+            "projected CRS in metres, not 'EPSG:4326'",
+        ),
+        (
+            lambda: _streamlines(_line(LINE_A), _line(LINE_B[:, :2])),
+            {},
+            r"3-D streamline vertices; line 1 has vertices of shape \(4, 2\)",
+        ),
+        (_moved_line, {}, "non-identity transform"),
+        (
+            lambda: _streamlines(
+                _line(LINE_A, speed=SPEED_A), _line(LINE_B, pressure=SPEED_B)
+            ),
+            {},
+            r"same Fields .* line 1 has \[\('pressure', 1, 'vertex', 'm/s'\)\]",
+        ),
+        (
+            lambda: _streamlines(
+                _line(LINE_A, speed=SPEED_A), _line(LINE_B, unit="km/h", speed=SPEED_B)
+            ),
+            {},
+            "same Fields",
+        ),
+        (
+            lambda: _streamlines(
+                _line(LINE_A, speed=SPEED_A),
+                _line(LINE_B, speed=np.column_stack([SPEED_B, SPEED_B])),
+            ),
+            {},
+            "same Fields",
+        ),
+        (
+            lambda: _streamlines(
+                _line(LINE_A, speed=SPEED_A, pressure=SPEED_A),
+                _line(LINE_B, pressure=SPEED_B, speed=SPEED_B),
+            ),
+            {"field": "speed"},
+            r"same Fields .* line 1 has \[\('pressure'",
+        ),
+        (
+            lambda: _streamlines(_line(LINE_A, speed=SPEED_A), _line(LINE_B)),
+            {},
+            r"same Fields .* line 1 has \[\], not \[\('speed'",
+        ),
+        (
+            lambda: _streamlines(_line(LINE_A), _line(LINE_B, speed=SPEED_B)),
+            {},
+            r"same Fields .* line 1 has \[\('speed'.*not \[\]",
+        ),
+        (
+            # Valid and invalid values alternate: finite values, no segment.
+            lambda: _speed_lines(a=[1.0, np.nan, 3.0], b=[np.nan, 5.0, np.inf, 7.0]),
+            {},
+            "Cannot draw Field 'speed' on the streamlines as a GLB: every segment",
+        ),
+        (
+            lambda: _streamlines(_line(LINE_A, speed=SPEED_A[:2])),
+            {},
+            r"Field 'speed' has 2 rows, expected 3 \(one per vertex\)",
+        ),
+        (
+            lambda: _streamlines(_line(LINE_A, speed=SPEED_A)),
+            {"field": "pressure"},
+            "StreamlineCollection has no field named 'pressure'",
+        ),
+        (
+            lambda: _smoke_streamlines(),
+            {"band": 1},
+            'band applies to format="png", not "glb"',
+        ),
+    ],
+)
+def test_glb_streamlines_are_refused_before_writing(tmp_path, make, options, message):
+    model = make()
+
+    with pytest.raises(ValueError, match=message):
+        _export(model, tmp_path / "pkg", **options)
+    assert not any(tmp_path.iterdir())
+
+
+def test_glb_streamlines_refuse_a_field_without_vertex_association(tmp_path):
+    line_a, line_b = _line(LINE_A, speed=SPEED_A), _line(LINE_B, speed=SPEED_B)
+    for line in (line_a, line_b):
+        segments = np.ones(len(line.vertices) - 1)
+        line.fields.append(Field(name="drop", values=segments, association="edge"))
+    collection = _streamlines(line_a, line_b)
+
+    with pytest.raises(ValueError, match="'edge'; a GLB takes a vertex Field"):
+        _export(collection, tmp_path / "edge", field="drop")
+    _, artifact = _export(collection, tmp_path / "vertex", field="speed")
+    assert artifact.rendering.attribute == "_SPEED"
+
+
+@pytest.mark.parametrize("name", ["pkg", "pkg.dtccpkg"])
+def test_glb_streamline_placement(tmp_path, name):
+    collection = _speed_lines()
+    collection.crs = "epsg:3006"
+    package, artifact = _export(collection, tmp_path / name)
+
+    assert (artifact.format, artifact.media_type, artifact.data_kind) == (
+        "glb",
+        "model/gltf-binary",
+        "mesh",
+    )
+    assert artifact.crs is None and artifact.bounds is None
+    placement = artifact.placement
+    assert type(placement) is MeshPlacement
+    assert placement.crs == "EPSG:3006"
+    # The short line, outside BOUNDS, is not drawn and not covered.
+    assert placement.bounds == BOUNDS
+    assert placement.origin == [319900.0, 6397905.0, 15.0]
+    expected = TO_WGS84.transform_bounds(BOUNDS[0], BOUNDS[1], BOUNDS[3], BOUNDS[4])
+    assert placement.bounds_wgs84 == pytest.approx(expected, abs=1e-9)
+    if name == "pkg":
+        gltf, root = _read_tree(package, artifact)
+        x, y, z = placement.origin
+        assert root.translation == [x, z, -y]
+
+
+def test_glb_streamlines_take_the_crs_their_geojson_resolves(tmp_path):
+    line_a, line_b = _line(LINE_A), _line(LINE_B)
+    line_b.transform.srs = "EPSG:3008"
+    collection = _streamlines(line_a, line_b, crs=None, context_crs=["EPSG:3006"])
+
+    _, artifact = _export(collection, tmp_path / "pkg")
+
+    native = collection.to_geojson()
+    assert artifact.placement.crs == native["crs"]["properties"]["name"] == "EPSG:3008"
+
+
+def test_glb_streamline_buffer_views_are_four_byte_aligned(tmp_path):
+    # Seven vertices: a vertex attribute of 1- or 2-byte scalars would leave
+    # its view unaligned. The index type is pinned by the LINES test.
+    package, artifact = _export(_speed_lines(a=[1.0, np.nan, 3.0]), tmp_path / "pkg")
+
+    gltf = pygltflib.GLTF2.load(package.path / artifact.path)
+
+    # Indices, POSITION, _SPEED and COLOR_0.
+    assert len(gltf.bufferViews) == 4
+    for view in gltf.bufferViews:
+        assert view.byteOffset % 4 == 0 and view.byteLength % 4 == 0
+
+
+@pytest.mark.parametrize("name", ["pkg", "pkg.dtccpkg"])
+def test_glb_streamline_package_reloads_and_reexports(tmp_path, name):
+    first_package, first = _export(_smoke_streamlines(), tmp_path / f"first-{name}")
+
+    restored = load_model_package(tmp_path / f"first-{name}")
+    second_package, second = _export(restored, tmp_path / f"second-{name}")
+
+    assert type(restored) is StreamlineCollection
+    assert second.rendering == first.rendering
+    assert second.placement == first.placement
+    assert second.sha256 == first.sha256
+    assert second_package.manifest.warnings == first_package.manifest.warnings

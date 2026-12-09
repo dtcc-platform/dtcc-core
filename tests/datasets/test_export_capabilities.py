@@ -294,7 +294,7 @@ def test_listing_includes_the_export_declaration():
     [orthophoto] = rows["raw"]
     [terrain] = rows["derived"]
     assert smoke[-1] == (
-        "field: none; slice: geojson*, png*, tif*; streamlines: geojson*"
+        "field: none; slice: geojson*, png*, tif*; streamlines: geojson*, glb*"
     )
     assert orthophoto[-1] == "raster: png, tif; tiles: none"
     assert terrain[-1] == "mesh: geojson*, glb; raster: png, tif"

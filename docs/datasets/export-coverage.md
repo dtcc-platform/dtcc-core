@@ -43,7 +43,7 @@ and fails when this page differs.
 | `settlement_class` | - | `Raster` | yes | `png`, `tif` | none | none |
 | `smoke` | `field` | `VolumeMesh` | yes | none | none | geojson, png, tif: 3D-only product: no map-placed or RFC 7946 web form |
 | `smoke` | `slice` | `FieldSlice` | yes | `geojson`, `png`, `tif` | geojson: crs_resolvable; png: slice_axis=z, translation_only_root_transform, crs_resolvable; tif: slice_axis=z, translation_only_root_transform, crs_resolvable | none |
-| `smoke` | `streamlines` | `StreamlineCollection` | yes | `geojson` | geojson: crs_resolvable | none |
+| `smoke` | `streamlines` | `StreamlineCollection` | yes | `geojson`, `glb` | geojson: crs_resolvable; glb: crs_resolvable | none |
 | `space_syntax` | - | `RoadNetwork` | yes | `geojson` | none | none |
 | `terrain_surface_mesh` | `mesh` | `Mesh` | yes | `geojson`, `glb` | geojson: flat_in_exported_frame | none |
 | `terrain_surface_mesh` | `raster` | `Raster` | yes | `png`, `tif` | none | none |
@@ -118,7 +118,7 @@ may end in `.dtccpkg` for an archive; any other path gives a directory.
 `format="png"` and `format="tif"` apply to products whose Web formats column
 lists them. Their options are `field`, `band`, `colormap`, `value_range` and
 `unit`. `format="glb"` takes the same options except `band`, and only for a
-Mesh that carries Fields. An option that does not apply to the chosen format
+Mesh or streamlines that carry Fields. An option that does not apply to the chosen format
 raises before anything is written.
 `format="geojson"` or `format="glb"` on a product without that web format
 raises as well.
@@ -206,17 +206,18 @@ size and SHA-256 digest before use.
 ### GLB
 
 `terrain_surface_mesh` with `product="mesh"`, `city_surface_mesh`,
-`city_flat_mesh`, `buildings`, `city` and `point_cloud` offer it. Export needs
-a non-empty mesh, or a building with LOD1, LOD2 or LOD3 MultiSurface geometry
-(for a City, a terrain mesh or such a building), or a point cloud of at most
-2,000,000 points, finite vertices and a projected CRS; otherwise it raises
-before anything is written.
+`city_flat_mesh`, `buildings`, `city`, `point_cloud` and `smoke` with
+`product="streamlines"` offer it. Export needs a non-empty mesh, or a building
+with LOD1, LOD2 or LOD3 MultiSurface geometry (for a City, a terrain mesh or
+such a building), or a point cloud of at most 2,000,000 points, or a
+streamline of two or more vertices, finite vertices and a projected CRS;
+otherwise it raises before anything is written.
 
 1. The manifest entry has `format` `glb`, `media_type` `model/gltf-binary`,
    `data_kind` `mesh`, and `crs` and `bounds` null. `placement` holds `crs`,
    `origin` `[x, y, z]` and `bounds` `[minx, miny, minz, maxx, maxy, maxz]` in
-   that CRS with z up, and `bounds_wgs84`. A GLB of a Mesh without Fields,
-   or of a point cloud, has no `rendering`.
+   that CRS with z up, and `bounds_wgs84`. A GLB of a Mesh or streamlines
+   without Fields, or of a point cloud, has no `rendering`.
 2. The file is glTF 2.0 binary in metres, right-handed and y-up:
    `(x, y, z) = (east - Ox, up - Oz, -(north - Oy))` for origin `O`. One node
    carries the mesh; its `translation` is the origin in that y-up frame, and
@@ -264,15 +265,28 @@ before anything is written.
    `COLOR_0`. `GLTFLoader` draws the points with a `PointsMaterial` that uses
    the vertex colours, one pixel wide. Return numbers are not written. A point
    cloud takes no Field options.
+   A streamlines GLB has one node with one LINES primitive (mode 1): the
+   vertices of every line, in line order, and uint32 indices in pairs
+   `(i, i + 1)` that join consecutive vertices of one line and never two
+   lines; no normals. `GLTFLoader` draws it as a `LineSegments`, unlit, and
+   WebGL draws lines one pixel wide. Positions take the CRS and frame the
+   GeoJSON of the same streamlines takes, always with z: `include_z` and
+   `axes` do not apply. Every line of two or more vertices needs 3-D
+   vertices and the same Fields in the same order (name, `dim`, association
+   and unit). A line with fewer than two vertices is left out of the GLB and
+   stays in the canonical model; the manifest's `warnings` then say how many
+   of the streamlines have fewer than two vertices. `placement` `bounds` and
+   `bounds_wgs84` cover the vertices that written segments use.
 3. Load it with three.js `GLTFLoader`. GLBs in the same CRS line up when each
    is offset by one shared origin: subtract one file's root translation, or
    `placement.origin` mapped to `[x, z, -y]`. Use flat shading or
    `computeVertexNormals()`.
-4. A Mesh with Fields carries one of them: the one `field=` names, else the
-   only one, else the glb `field` default of the Dataset's export entry for
-   the product. With several Fields and no such default, export raises and
-   lists the Fields. `"name:component"` selects one component of a vector
-   Field.
+4. A Mesh or streamlines with Fields carry one of them: the one `field=`
+   names, else the only one, else the glb `field` default of the Dataset's
+   export entry for the product (`speed` for smoke's streamlines). With
+   several Fields and no such default, export raises and lists the Fields.
+   `"name:component"` selects one component of a vector Field. The values of
+   a streamline vertex Field are joined in line order over the lines drawn.
    The raw values are a float32 vertex attribute `_<NAME>`, the selection
    uppercased with characters outside `A-Z`, `0-9` and `_` replaced by `_`
    (`water_depth` gives `_WATER_DEPTH`, `velocity:u` gives `_VELOCITY_U`).
@@ -291,7 +305,11 @@ before anything is written.
    validity mask: a non-finite value is written as 0.0 in `_<NAME>` with
    alpha 0 (a vector with any non-finite component as 0.0 in all of them), and
    the material's `alphaMode` is then `MASK`, so the surface around those
-   vertices is not drawn. A GLB without Fields has no material.
+   vertices is not drawn. A GLB without Fields has no material. Lines never
+   have a material: they are drawn unlit and coloured from `COLOR_0`. A
+   segment that touches a vertex with a non-finite value is left out of the
+   indices; the vertex stays, with 0.0 and alpha 0. When no segment is left,
+   export raises.
 6. `rendering` records `field`, `unit`, `value_range` and `colormap`, all four
    always present, for a legend, and `attribute`, the `_<NAME>` written. The
    default `value_range` is the finite values' minimum and maximum. `unit`
