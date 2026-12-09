@@ -43,7 +43,7 @@ and fails when this page differs.
 | `settlement_class` | - | `Raster` | yes | `png`, `tif` | none | none |
 | `smoke` | `field` | `VolumeMesh` | yes | none | none | geojson, png, tif: 3D-only product: no map-placed or RFC 7946 web form |
 | `smoke` | `slice` | `FieldSlice` | yes | `geojson`, `png`, `tif` | geojson: crs_resolvable; png: slice_axis=z, translation_only_root_transform, crs_resolvable; tif: slice_axis=z, translation_only_root_transform, crs_resolvable | none |
-| `smoke` | `streamlines` | `StreamlineCollection` | yes | `geojson`, `glb` | geojson: crs_resolvable; glb: crs_resolvable | none |
+| `smoke` | `streamlines` | `StreamlineCollection` | yes | `geojson`, `glb` | geojson: crs_resolvable; glb: crs_resolvable, projected_metre_crs | none |
 | `space_syntax` | - | `RoadNetwork` | yes | `geojson` | none | none |
 | `terrain_surface_mesh` | `mesh` | `Mesh` | yes | `geojson`, `glb` | geojson: flat_in_exported_frame | none |
 | `terrain_surface_mesh` | `raster` | `Raster` | yes | `png`, `tif` | none | none |
@@ -80,6 +80,10 @@ and fails when this page differs.
     so that one GLB stays a job-sized download (24 MB of positions, 48 MB
     with classification, intensity and colours). A larger cloud is
     refused; no GLB is written.
+  - `projected_metre_crs`: the source CRS is projected, with every axis in
+    metres, as a GLB needs. `smoke` with `product="streamlines"` takes its
+    CRS from the `crs` argument; a geographic one such as `EPSG:4326` exports
+    GeoJSON, and its GLB is refused before anything is written.
   - `translation_only_root_transform`: the slice's root transform is a pure
     translation. Rotation, shear or scale is refused for PNG and GeoTIFF.
   - `slice_axis=z`: the slice plane is horizontal, the default.
@@ -210,18 +214,18 @@ size and SHA-256 digest before use.
 `product="streamlines"` offer it. Besides the point cap and the Field errors
 below, export raises before anything is written when there is nothing to draw,
 a vertex is not finite, the streamlines drawn are not all 3-D with the same
-Fields, or the CRS is not projected in metres. A compound CRS, such as
-EPSG:7415, counts by its projected horizontal part, and its vertical axis must
-be in metres too.
+Fields, or the CRS is not projected in metres (`projected_metre_crs`). A
+compound CRS, such as EPSG:7415, counts by its projected horizontal part, and
+its vertical axis must be in metres too.
 
 The manifest entry has `format` `glb`, `media_type` `model/gltf-binary`,
 `data_kind` `mesh`, and `crs` and `bounds` null. `placement` holds `crs`, as
 pyproj spells it (`EPSG:3006`); `origin` `[Ox, Oy, Oz]` and `bounds` `[minx,
 miny, minz, maxx, maxy, maxz]` in that CRS, z up; and `bounds_wgs84` `[minlon,
 minlat, maxlon, maxlat]`. `bounds` covers what is drawn: the vertices that
-triangles or written line segments use, or every point. A Mesh written as one
-node keeps vertices no triangle uses, and lines keep those of segments left
-out, so the file's own extent can exceed `bounds`.
+triangles or written line segments use, or every point, and `origin` is its
+centre. A Mesh written as one node keeps vertices no triangle uses, and lines
+keep those of segments left out, so the file's own extent can exceed `bounds`.
 
 The file is glTF 2.0 binary in metres, y-up: `(x, y, z)` is `(east, up,
 -north)`. One root node has the translation `[Ox, Oz, -Oy]`, the origin, and
@@ -232,8 +236,13 @@ scene with `placement.origin`. Layers in the same CRS line up when each is
 placed by its own origin. Heights are absolute; `city_flat_mesh` has z = 0
 everywhere. On a map with 3D terrain, take the terrain from Core's terrain
 raster (`terrain_surface_mesh` with `product="raster"`, `format="tif"`) and
-hide the `terrain` node:
-`gltf.scene.getObjectByName("terrain").visible = false`.
+hide the terrain node. It is named `terrain` and, unlike a building node,
+which can have the same name, has no `userData.id`; a GLB without ground has
+none:
+
+```js
+gltf.scene.traverse((o) => { if (o.name === "terrain" && !("id" in o.userData)) o.visible = false; });
+```
 
 | Model | Under the root | Primitive | Attributes besides POSITION |
 |---|---|---|---|
@@ -256,9 +265,14 @@ Each building node, in collection order, is named by the building id. Its
 `extras`, which three.js copies to `userData`, hold the building attributes,
 keys sorted, and `id`, the building id even when an attribute is named `id`.
 Read the id from `userData.id`: `GLTFLoader` sanitizes node names, and an
-attribute `name` overrides `userData.name`. A building node is a Mesh, so a
-raycast hit's `object.userData.id` names the picked building; a raycast also
-hits hidden nodes, so in a City cast against the `buildings` node. The id is
+attribute `name` overrides `userData.name`. `GLTFLoader` copies `extras` with
+`Object.assign`, so an attribute named after a member of `Object.prototype`,
+such as `__proto__`, `constructor` or `toString`, replaces the prototype of
+that `userData` or shadows the member, and an integer beyond 2^53 loses
+precision in any JavaScript JSON reader, as it does in GeoJSON. A building
+node is a Mesh, so a raycast hit's `object.userData.id` names the picked
+building; a raycast also hits hidden nodes, so in a City cast against the
+`buildings` node. The id is
 the footprint source's `id` property when it has one; when several buildings
 share it, each gets `#<n>` added, and the attribute `source_id` keeps the
 shared value unless the source already set one. Otherwise the id is a random

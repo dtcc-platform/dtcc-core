@@ -44,7 +44,12 @@ from dtcc_core.model import (
     exchange,
 )
 from tests.datasets.export_fixtures import BOUNDS as GRID_BOUNDS
-from tests.datasets.export_fixtures import PRODUCTS, SMOKE, vgr_http_client
+from tests.datasets.export_fixtures import (
+    PRODUCTS,
+    SMOKE,
+    SMOKE_WGS84,
+    vgr_http_client,
+)
 
 SMHI = Path(__file__).parent / "fixtures" / "smhi"
 CANONICAL_MODEL = "artifacts/model.dtcc"
@@ -55,6 +60,7 @@ VIOLATION_MESSAGES = {
     "flat_in_exported_frame": "flat",
     "crs_resolvable": "source CRS",
     "point_count_within_cap": "at most 2,000,000 points",
+    "projected_metre_crs": "projected CRS in metres",
 }
 VOLUME_SKIP = (
     "the city_volume_mesh producer needs the optional `volume` extra "
@@ -439,7 +445,7 @@ def _smoke(product, label="populated", **more):
         "smoke",
         product,
         label,
-        bounds=GRID_BOUNDS,
+        bounds=more.pop("bounds", GRID_BOUNDS),
         arguments={**SMOKE_ARGUMENTS, **more.pop("arguments", {})},
         watch=SMOKE_WATCH[product],
         **more,
@@ -611,6 +617,13 @@ CASES = [
     _smoke("slice", arguments={"crs": None}, **CRS_NONE),
     _smoke("streamlines"),
     _smoke("streamlines", arguments={"crs": None}, **CRS_NONE),
+    _smoke(
+        "streamlines",
+        "wgs84",
+        bounds=SMOKE_WGS84["bounds"],
+        arguments={"crs": "EPSG:4326"},
+        violates="projected_metre_crs",
+    ),
     Case(
         "orthophoto",
         "raster",

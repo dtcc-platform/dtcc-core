@@ -613,15 +613,23 @@ def _gltf_geometry(mesh, colours=None):
     return vertices, np.asarray(mesh.faces), pygltflib.TRIANGLES
 
 
-def _save_gltf_mesh(mesh, path, attributes=None, parts=None):
+def _save_gltf_mesh(mesh, path):
+    """The ``save()`` handler for .gltf and .glb: ``_write_gltf`` with geometry
+    only, centred on every vertex."""
+    _write_gltf(mesh, path)
+
+
+def _write_gltf(mesh, path, attributes=None, parts=None, drawn_origin=False):
     """Save a triangle mesh as glTF 2.0 (.gltf with a .bin file, or .glb).
 
     Indices are written as uint32 and positions as float32, matching the
     accessor types. Positions are stored relative to the centre of the
     bounding box, which goes in the node translation, so projected
     coordinates such as SWEREF 99 TM northings keep float32 precision. The
-    mesh is rotated from z-up to glTF's y-up. Returns that centre in the
-    mesh's own z-up frame.
+    box is that of every vertex, or with ``drawn_origin`` that of the
+    vertices the index rows use (every point of a PointCloud). The mesh is
+    rotated from z-up to glTF's y-up. Returns that centre in the mesh's own
+    z-up frame.
 
     ``attributes`` maps extra vertex attribute names to float32 arrays of
     shape (vertices, 1 to 4), written as they are, and ``COLOR_0`` to a
@@ -666,7 +674,8 @@ def _save_gltf_mesh(mesh, path, attributes=None, parts=None):
             f"[0, {len(vertices) - 1}], the range of the mesh vertices."
         )
     vertices = vertices @ _Z_UP_TO_Y_UP.T
-    origin = (vertices.min(axis=0) + vertices.max(axis=0)) / 2.0
+    drawn = vertices[np.unique(faces)] if drawn_origin and not points else vertices
+    origin = (drawn.min(axis=0) + drawn.max(axis=0)) / 2.0
     positions = (vertices - origin).astype(np.float32)
     extra = attributes or {}
 

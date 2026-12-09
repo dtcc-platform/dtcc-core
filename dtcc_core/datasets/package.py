@@ -510,13 +510,22 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
     StreamlineCollection without a line of two or more vertices, or without
     a segment between two finite values of the Field, non-finite vertices,
     any other CRS and an option that does not apply raise before anything
-    is written.
+    is written. Under a reflecting root transform, the vertex order of each
+    triangle of a Mesh, and of a City's terrain meshes, is reversed, so the
+    triangles keep the side they face.
     """
     import numpy as np
     from pyproj import CRS
 
     from ..io.geojson import exported_coordinates, resolve_source_crs
-    from ..model import BuildingCollection, City, Mesh, PointCloud, StreamlineCollection
+    from ..model import (
+        BuildingCollection,
+        City,
+        Mesh,
+        PointCloud,
+        StreamlineCollection,
+        Terrain,
+    )
 
     if band is not None:
         raise ValueError('band applies to format="png", not "glb"')
@@ -527,6 +536,19 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
             f"this PointCloud has {len(obj.points):,}"
         )
     model = exported_coordinates(obj)
+    # A reflecting root transform, baked into the vertices, reverses each
+    # triangle's winding: reverse its vertex order back. Buildings are meshed
+    # after the transform, so their winding is right already.
+    if (
+        isinstance(model, (Mesh, City))
+        and np.linalg.det(obj.transform.affine[:3, :3]) < 0
+    ):
+        meshes = [model]
+        if isinstance(model, City):
+            meshes = [terrain.mesh for terrain in model.children.get(Terrain, [])]
+        for item in meshes:
+            if item is not None:
+                item.faces = np.asarray(item.faces).reshape(-1, 3)[:, ::-1].copy()
     mesh, parts, sources, notes = model, None, [], []
     lines = isinstance(model, StreamlineCollection)
     if isinstance(model, (BuildingCollection, City)):
@@ -805,7 +827,7 @@ def _glb_building_parts(buildings):
     buildings Dataset meshes LOD1. Its semantic regions are not written, so
     the surfaces are meshed without them. A building without such a
     geometry, or whose mesh has no faces, is left out. The parts, for
-    ``_save_gltf_mesh``, are one ``(id, face indices, extras)`` per meshed
+    ``_write_gltf``, are one ``(id, face indices, extras)`` per meshed
     building, in order. The extras are the attributes, checked as canonical
     export checks them, and ``id``, the building id, which replaces an
     attribute ``id``; keys are sorted at every level. The CRS sources, for
@@ -1000,7 +1022,7 @@ def _write_glb_artifact(
 ) -> MeshPlacement:
     """Write ``mesh`` with extra vertex ``attributes`` as GLB.
 
-    ``parts``, as for ``_save_gltf_mesh``, gives the child nodes of the root.
+    ``parts``, as for ``_write_gltf``, gives the child nodes of the root.
     Without them, a mesh with one marker per face, some negative (ground) and
     some not, is split into two child nodes: ``terrain``, the faces with
     negative markers, then ``buildings``, the rest. Any other mesh is one
@@ -1008,21 +1030,21 @@ def _write_glb_artifact(
     StreamlineCollection as lines. Returns the placement in ``crs``, spelled
     as pyproj writes it (``EPSG:3006`` for ``epsg:3006``): ``bounds`` and
     ``bounds_wgs84`` cover the vertices that faces or written line segments
-    use, or every point, and ``origin`` is the root translation the writer
-    chose.
+    use, or every point, and ``origin``, the root translation, is the centre
+    of ``bounds``.
     """
     import numpy as np
     from pyproj import CRS
     from rasterio.warp import transform_bounds
 
-    from ..io.meshes import _gltf_geometry, _save_gltf_mesh
+    from ..io.meshes import _gltf_geometry, _write_gltf
     from ..model import PointCloud, StreamlineCollection
 
     if isinstance(mesh, PointCloud):
-        origin = _save_gltf_mesh(mesh, path, attributes)
+        origin = _write_gltf(mesh, path, attributes, drawn_origin=True)
         vertices = np.asarray(mesh.points, dtype=np.float64)
     elif isinstance(mesh, StreamlineCollection):
-        origin = _save_gltf_mesh(mesh, path, attributes)
+        origin = _write_gltf(mesh, path, attributes, drawn_origin=True)
         vertices, pairs, _ = _gltf_geometry(mesh, attributes.get("COLOR_0"))
         vertices = vertices[np.unique(pairs)]
     else:
@@ -1038,7 +1060,7 @@ def _write_glb_artifact(
                 ("terrain", np.flatnonzero(ground), {}),
                 ("buildings", np.flatnonzero(~ground), {}),
             ]
-        origin = _save_gltf_mesh(mesh, path, attributes, parts)
+        origin = _write_gltf(mesh, path, attributes, parts, drawn_origin=True)
         used = np.unique(np.asarray(mesh.faces))
         vertices = np.asarray(mesh.vertices, dtype=np.float64)[used]
     low, high = vertices.min(axis=0), vertices.max(axis=0)

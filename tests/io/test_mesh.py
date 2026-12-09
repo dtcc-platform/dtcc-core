@@ -204,6 +204,23 @@ def test_save_gltf_rejects_out_of_range_index(basic_mesh, tmp_path, bad_index):
         mesh.save(tmp_path / "mesh.glb")
 
 
+@pytest.mark.parametrize("file_extension", [".glb", ".gltf"])
+@pytest.mark.parametrize(
+    "option",
+    [
+        {"attributes": {"_X": np.zeros((1, 1), dtype=np.float32)}},
+        {"parts": [("a", np.array([0]), {})]},
+    ],
+    ids=["attributes", "parts"],
+)
+def test_save_gltf_takes_no_writer_options(
+    basic_mesh, tmp_path, file_extension, option
+):
+    with pytest.raises(TypeError, match="unexpected keyword argument"):
+        basic_mesh.save(tmp_path / f"mesh{file_extension}", **option)
+    assert not (tmp_path / f"mesh{file_extension}").exists()
+
+
 def test_save_gltf_rejects_mesh_without_faces(basic_mesh, tmp_path):
     mesh = Mesh(vertices=basic_mesh.vertices, faces=np.zeros((0, 3), dtype=int))
     with pytest.raises(ValueError, match="no faces"):

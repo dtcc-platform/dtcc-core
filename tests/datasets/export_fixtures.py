@@ -382,6 +382,8 @@ def _orthophoto_tiles(variant, directory):
 
 
 SMOKE = dict(bounds=BOUNDS, resolution=4, streamline_count=4, streamline_steps=20)
+# The smoke request in geographic coordinates, which a GLB refuses.
+SMOKE_WGS84 = {**SMOKE, "bounds": (11.98, 57.68, 11.99, 57.69), "crs": "EPSG:4326"}
 
 
 def _smoke(product):
@@ -400,6 +402,8 @@ def _smoke(product):
             return datasets.smoke(product=product, **SMOKE)
         if product != "field" and variant == "crs_resolvable":
             return datasets.smoke(product=product, crs=None, **SMOKE)
+        if product == "streamlines" and variant == "projected_metre_crs":
+            return datasets.smoke(product=product, **SMOKE_WGS84)
         if product == "slice" and variant == "slice_axis":
             return datasets.smoke(product=product, slice_axis="x", **SMOKE)
         if product == "slice" and variant == "translation_only_root_transform":
@@ -426,7 +430,7 @@ VIOLATIONS = {
         "translation_only_root_transform",
         "crs_resolvable",
     },
-    ("smoke", "streamlines"): {"crs_resolvable"},
+    ("smoke", "streamlines"): {"crs_resolvable", "projected_metre_crs"},
     ("calibration_grid", None): {"crs_resolvable"},
 }
 

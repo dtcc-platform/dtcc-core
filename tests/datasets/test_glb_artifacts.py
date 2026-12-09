@@ -1974,6 +1974,105 @@ def test_glb_city_takes_the_first_terrain_with_a_mesh(tmp_path):
     assert artifact.placement.bounds == CITY_BOUNDS
 
 
+# Root transforms about a point of the site, so the result stays on it; the
+# reflection maps x to 639800 - x.
+CENTRE = np.array([319900.0, 6397900.0, 10.0])
+LINEAR = {
+    "identity": np.eye(3),
+    "rotation": QUARTER_TURN,
+    "scale": 2.0 * np.eye(3),
+    "reflection": np.diag([-1.0, 1.0, 1.0]),
+}
+# A flat triangle, counter-clockwise seen from above: it faces up.
+UPWARD = np.array(
+    [
+        [319900.0, 6397900.0, 10.0],
+        [319901.0, 6397900.0, 10.0],
+        [319900.0, 6397901.0, 10.0],
+    ]
+)
+
+
+def _about_centre(linear):
+    affine = np.eye(4)
+    affine[:3, :3] = linear
+    affine[:3, 3] = CENTRE - linear @ CENTRE
+    return affine
+
+
+def _normals(arrays):
+    """The unit geometric normal of each triangle, in the file's y-up frame."""
+    corners = arrays["POSITION"].astype(np.float64)[arrays["indices"].reshape(-1, 3)]
+    normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    return normals / np.linalg.norm(normals, axis=1, keepdims=True)
+
+
+@pytest.mark.parametrize("linear", LINEAR.values(), ids=LINEAR.keys())
+def test_glb_upward_triangle_faces_up_under_the_root_transform(tmp_path, linear):
+    mesh = _mesh(UPWARD, np.array([[0, 1, 2]]))
+    mesh.transform.affine = _about_centre(linear)
+
+    package, artifact = _export(mesh, tmp_path / "pkg")
+
+    _, _, arrays = _read_glb(package, artifact)
+    assert _normals(arrays) == pytest.approx(np.array([[0.0, 1.0, 0.0]]), abs=1e-6)
+
+
+@pytest.mark.parametrize("linear", LINEAR.values(), ids=LINEAR.keys())
+def test_glb_split_terrain_faces_up_with_its_face_field(tmp_path, linear):
+    values = np.array([1.0, 2.0, 3.0, 4.0])
+    depth = Field(name="water_depth", unit="m", values=values, association="face")
+    mesh = _with_fields(depth, mesh=_split_mesh())
+    affine = _about_centre(linear)
+    mesh.transform.affine = affine
+
+    package, artifact = _export(mesh, tmp_path / "pkg")
+
+    _, root, parts = _read_parts(package, artifact)
+    moved = SPLIT_VERTICES @ affine[:3, :3].T + affine[:3, 3]
+    for name, keep in (("terrain", GROUND), ("buildings", ~GROUND)):
+        _, arrays = parts[name]
+        triangles = arrays["indices"].reshape(-1, 3)
+        points = _restored(root, arrays)
+        distance = np.linalg.norm(points[:, None] - moved[None], axis=2)
+        source = distance.argmin(axis=1)
+        assert (distance.min(axis=1) < 1e-3).all()
+        # Each face keeps its vertices and its value, in its row.
+        assert (
+            np.sort(source[triangles]).tolist() == np.sort(SPLIT_FACES[keep]).tolist()
+        )
+        per_corner = arrays["_WATER_DEPTH"][:, 0][triangles]
+        assert per_corner.tolist() == np.repeat(values[keep, None], 3, 1).tolist()
+        if name == "terrain":
+            assert (_normals(arrays)[:, 1] > 0.0).all()
+
+
+@pytest.mark.parametrize("linear", LINEAR.values(), ids=LINEAR.keys())
+def test_glb_city_terrain_and_roofs_face_up_under_the_root_transform(tmp_path, linear):
+    city = _full_city()
+    # Building "a" is meshed from a LOD2 block, the others from LOD1.
+    [a] = [building for building in city.buildings if building.id == "a"]
+    block = _building("block", height=20.0).get_geometry(GeometryType.LOD1)
+    a.add_geometry(block, GeometryType.LOD2)
+    city.transform.affine = _about_centre(linear)
+
+    package, artifact = _export(city, tmp_path / "pkg")
+
+    gltf, root = _read_tree(package, artifact)
+    terrain, group = _children(gltf, root)
+    _, _, arrays = _read_glb(package, artifact, terrain.mesh)
+    assert (_normals(arrays)[:, 1] > 0.0).all()
+    for node in _children(gltf, group):
+        _, _, arrays = _read_glb(package, artifact, node.mesh)
+        corners = arrays["POSITION"][arrays["indices"].reshape(-1, 3)]
+        top = corners[:, :, 1].max()
+        roof = (corners[:, :, 1] == top).all(axis=1)
+        assert roof.any()
+        assert _normals(arrays)[roof] == pytest.approx(
+            np.tile([0.0, 1.0, 0.0], (roof.sum(), 1))
+        )
+
+
 UNUSED = np.array([[320500.0, 6398500.0, 100.0]])
 
 
@@ -2010,10 +2109,84 @@ def test_glb_placement_bounds_leave_out_unused_vertices(tmp_path, make):
     placement = artifact.placement
     assert placement.bounds == plain.placement.bounds
     assert placement.bounds_wgs84 == plain.placement.bounds_wgs84
-    # The origin stays the root translation the writer chose.
+    assert placement.origin == plain.placement.origin
     gltf, root = _read_tree(package, artifact)
     x, y, z = placement.origin
     assert root.translation == [x, z, -y]
+
+
+# A one-metre triangle, tilted so all three axes have extent, and a vertex
+# 1e10 m away that nothing draws.
+TRIANGLE = np.array(
+    [
+        [319900.0, 6397900.0, 10.0],
+        [319901.0, 6397900.0, 10.0],
+        [319900.0, 6397901.0, 11.0],
+    ]
+)
+FAR = np.array([[1e10, 1e10, 0.0]])
+
+
+def _far_mesh():
+    return _mesh(np.vstack([TRIANGLE, FAR]), np.array([[0, 1, 2]])), TRIANGLE
+
+
+def _far_split_mesh():
+    drawn = np.vstack([TRIANGLE, TRIANGLE + [0.0, 0.0, 1.0]])
+    mesh = _mesh(np.vstack([drawn, FAR]), np.array([[0, 1, 2], [3, 4, 5]]))
+    mesh.markers = np.array([-1, 1])
+    return mesh, drawn
+
+
+def _far_field_mesh():
+    mesh, drawn = _far_mesh()
+    return _with_fields(_depth([1.0, 2.0, 3.0, 4.0]), mesh=mesh), drawn
+
+
+def _far_city():
+    city = _full_city()
+    mesh = city.terrain.mesh
+    mesh.vertices = np.vstack([mesh.vertices, FAR])
+    buildings, _, _ = package_module._glb_building_parts(city.buildings)
+    return city, np.vstack([CITY_TERRAIN, buildings.vertices])
+
+
+def _far_lines():
+    # The far line's only segment touches a NaN value, so it is left out.
+    lines = _streamlines(
+        _line(TRIANGLE[:2], speed=[1.0, 2.0]),
+        _line(np.vstack([FAR, FAR + 1.0]), speed=[np.nan, 3.0]),
+    )
+    return lines, TRIANGLE[:2]
+
+
+@pytest.mark.parametrize(
+    "make",
+    [_far_mesh, _far_split_mesh, _far_field_mesh, _far_city, _far_lines],
+    ids=["plain-mesh", "split-mesh", "vertex-field", "city-terrain", "lines"],
+)
+def test_glb_origin_is_the_centre_of_the_drawn_vertices(tmp_path, make):
+    model, drawn = make()
+    package, artifact = _export(model, tmp_path / "pkg")
+
+    bounds = artifact.placement.bounds
+    assert bounds == [*drawn.min(axis=0), *drawn.max(axis=0)]
+    assert artifact.placement.origin == [
+        (low + high) / 2 for low, high in zip(bounds[:3], bounds[3:], strict=True)
+    ]
+    gltf, root = _read_tree(package, artifact)
+    restored = []
+    for index in range(len(gltf.meshes)):
+        _, _, arrays = _read_glb(package, artifact, index)
+        restored.append(_restored(root, arrays)[np.unique(arrays["indices"])])
+    restored = np.vstack(restored)
+    # float32 keeps 24 bits: a position within half the drawn extent of the
+    # origin is off by at most 2^-24 of that half; 2^-23 leaves room for the
+    # float64 sum with the root translation.
+    tolerance = (drawn.max(axis=0) - drawn.min(axis=0)).max() / 2 * 2.0**-23
+    distance = np.abs(restored[:, None] - drawn[None]).max(axis=2)
+    assert distance.min(axis=1).max() <= tolerance
+    assert distance.min(axis=0).max() <= tolerance
 
 
 # Point clouds
@@ -2404,8 +2577,8 @@ def test_glb_streamline_placement_covers_the_segments_written(tmp_path):
     )
 
     assert artifact.placement.bounds == [*LINE_A.min(axis=0), *LINE_A.max(axis=0)]
-    # The origin stays the root translation, the centre of every vertex.
-    assert artifact.placement.origin == [319900.0, 6397905.0, 15.0]
+    # The origin, the root translation, is the centre of the drawn box.
+    assert artifact.placement.origin == [319900.0, 6397905.0, 12.0]
     gltf, root = _read_tree(package, artifact)
     x, y, z = artifact.placement.origin
     assert root.translation == [x, z, -y]

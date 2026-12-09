@@ -356,7 +356,10 @@ class SmokeDataset(DatasetDescriptor):
             "web_formats": ["geojson", "glb"],
             "constraints": {
                 "geojson": {"arguments": {}, "preconditions": ["crs_resolvable"]},
-                "glb": {"arguments": {}, "preconditions": ["crs_resolvable"]},
+                "glb": {
+                    "arguments": {},
+                    "preconditions": ["crs_resolvable", "projected_metre_crs"],
+                },
             },
             "options": {
                 "field": {"formats": ["glb"], "default": "speed"},
