@@ -7,6 +7,7 @@ import numpy as np
 from pyproj import Geod
 
 from ._weather_history import (
+    _HOUR,
     NoMatchingStation,
     _guard,
     _link,
@@ -29,6 +30,14 @@ _MS = 1_000_000
 def _interval(resource):
     # SMHI timestamps are whole seconds and "to" includes its whole last second.
     return int(resource["from"]) * _MS, (int(resource["to"]) + 1000) * _MS
+
+
+def _coverage_bounds(start, end):
+    first_hour = -(-start // _HOUR) * _HOUR
+    last_hour = ((end - 1) // _HOUR) * _HOUR
+    if first_hour <= last_hour:
+        return first_hour, last_hour + 1
+    return start, end
 
 
 def _covers(intervals, start, end):
@@ -69,7 +78,10 @@ def _positions(station, start, end, lon, lat, geod):
                 },
             )
         )
-    if not _covers([(p["start"], p["end"]) for _left, p in segments], start, end):
+    cover_start, cover_end = _coverage_bounds(start, end)
+    if not _covers(
+        [(p["start"], p["end"]) for _left, p in segments], cover_start, cover_end
+    ):
         return None
     segments.sort(
         key=lambda item: (
@@ -178,6 +190,7 @@ def _station_documents(args, client, entries, station_id, query, excluded, error
 
 def _select(args, client, lon, lat, excluded, errors):
     start, end = _ns(args.start), _ns(args.end)
+    cover_start, cover_end = _coverage_bounds(start, end)
     geod = Geod(ellps="WGS84")
     version = client.json(_ROOT)
     resources = {int(item["key"]): item for item in version["resource"]}
@@ -195,7 +208,7 @@ def _select(args, client, lon, lat, excluded, errors):
             entries[name] = {
                 int(item["key"]): item
                 for item in catalog["station"]
-                if _covers([_interval(item)], start, end)
+                if _covers([_interval(item)], cover_start, cover_end)
             }
         catalogs[name] = catalog
     common = set.intersection(*(set(items) for items in entries.values()))
@@ -222,7 +235,11 @@ def _select(args, client, lon, lat, excluded, errors):
                 with _guard(_ROOT):
                     periods[name] = _periods(station, start, end, client)
             if not all(
-                _covers([_interval(period) for _key, period in items], start, end)
+                _covers(
+                    [_interval(period) for _key, period in items],
+                    cover_start,
+                    cover_end,
+                )
                 for items in periods.values()
             ):
                 continue

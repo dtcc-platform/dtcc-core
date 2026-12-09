@@ -180,12 +180,13 @@ across all requested parameters, keeping the radius valid throughout the request
 Stations whose SMHI history lists overlapping positions (for example during a
 relocation) remain eligible when every overlapping position is within
 `max_distance_m`; parameters of the same station must agree on active positions
-within one metre. Exact ties use numeric station ID. Results retain station
-ID/name, the position at the request's start, WGS84 coordinates, output-CRS
-position history and per-segment distances. The reported history comes from the
-first requested parameter in alphabetical order; in `to_dataframe()`, `x` and `y`
-are left unset at timestamps where overlapping segments list distinct
-coordinates. Readings are not interpolated to the query point.
+within one metre. Coverage checks span the requested whole-hour timestamps inside
+`[start, end)`. Exact ties use numeric station ID. Results retain station ID/name,
+the position at the request's start, WGS84 coordinates, output-CRS position
+history and per-segment distances. The reported history comes from the first
+requested parameter in alphabetical order; in `to_dataframe()`, `x` and `y` are
+left unset at timestamps where overlapping segments list distinct coordinates.
+Readings are not interpolated to the query point.
 
 Corrected archive records replace provisional readings and quality codes at
 overlapping timestamps, including corrected missing readings. Raw quality and

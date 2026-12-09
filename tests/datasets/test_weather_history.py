@@ -382,6 +382,41 @@ def test_point_crs_must_match_request_crs(server):
     assert matched.attributes["crs"] == "EPSG:4326"
 
 
+def test_smhi_latest_period_accepts_request_ending_one_hour_after_last_reading(server):
+    last_reading = START + 12 * 3_600_000
+    for pid in (1, 3, 4):
+        catalog = server[0][f"{SMHI}/parameter/{pid}.json"]
+        next(s for s in catalog["station"] if s["key"] == "20")["to"] = last_reading
+        station = server[0][f"{SMHI}/parameter/{pid}/station/20.json"]
+        station["position"][0]["to"] = last_reading + 20 * 60_000
+        station["period"] = [
+            p for p in station["period"] if p["key"] == "latest-months"
+        ]
+        server[0][f"{SMHI}/parameter/{pid}/station/20/period/latest-months.json"][
+            "to"
+        ] = last_reading
+
+    result = history(
+        "smhi",
+        end="2020-01-01T13:00",
+        max_distance_m=2_000,
+        strict_live=True,
+    )
+    assert result.attributes["selection"]["station_id"] == 20
+    assert result.attributes["coverage_complete"]
+    assert len(result[("smhi:20", "air_temperature")]) == 13
+
+    past_latest = history("smhi", end="2020-01-01T13:00:01", max_distance_m=2_000)
+    assert past_latest.attributes["selection"]["status"] == "no_matching_station"
+
+    for pid in (1, 3, 4):
+        server[0][f"{SMHI}/parameter/{pid}/station/20/period/latest-months.json"][
+            "to"
+        ] = last_reading - 1000
+    missing_last = history("smhi", end="2020-01-01T13:00", max_distance_m=2_000)
+    assert missing_last.attributes["selection"]["status"] == "no_matching_station"
+
+
 @pytest.mark.parametrize("coverage", ["catalog", "period"])
 def test_smhi_requires_temporal_coverage_for_every_parameter(server, coverage):
     if coverage == "catalog":
