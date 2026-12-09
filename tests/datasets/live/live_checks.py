@@ -21,7 +21,6 @@ import numpy as np
 
 EXPECTED_CRS = "EPSG:3006"
 
-# Heights in metres anywhere in the Gothenburg test area, with margin.
 # Heights in metres in the Gothenburg test bbox: ground and roofs are below
 # 100 m today. Heights in feet or with a shifted datum fall outside.
 GROUND_HEIGHT_RANGE = (-20.0, 130.0)
@@ -426,10 +425,16 @@ NEAR_WHITE = 200
 
 
 def _flat_colours(data: np.ndarray) -> np.ndarray | None:
-    """Return the RGB colours of an image with fewer than 10, else None."""
+    """Return the colours of the visible pixels if fewer than 10, else None.
+
+    Transparent pixels, which the mosaic fills with black, are left out.
+    """
     if data.ndim != 3 or data.shape[2] < 3:
         return None
-    colours = np.unique(data[..., :3].reshape(-1, 3), axis=0)
+    visible = data[..., 3] > 0 if data.shape[2] > 3 else np.ones(data.shape[:2], bool)
+    if not visible.any():
+        return None
+    colours = np.unique(data[..., :3][visible], axis=0)
     return colours if len(colours) < 10 else None
 
 

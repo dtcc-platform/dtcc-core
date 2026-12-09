@@ -181,8 +181,9 @@ def test_dataset_live(case: LiveDatasetCase) -> None:
     assert case.is_populated(result), (
         f"{case.id} ({case.upstream}) returned an empty result"
     )
+    problems = case.check(result, SMALL_BBOX)
+    checks.assert_looks_right(problems, case.upstream)
+    # Only a result that passes every check may still be inconclusive.
     reason = case.inconclusive(result) if case.inconclusive else None
     if reason:
         pytest.skip(f"{case.id} ({case.upstream}): {reason}")
-    problems = case.check(result, SMALL_BBOX)
-    checks.assert_looks_right(problems, case.upstream)

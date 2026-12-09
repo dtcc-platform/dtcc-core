@@ -436,11 +436,36 @@ def test_a_flat_satellite_image_is_inconclusive_not_failed():
     assert checks.flat_satellite_image(_black_image(_satellite())) is None
 
 
-def test_the_satellite_case_skips_a_flat_image():
-    from tests.datasets.live.test_datasets_live import CASES
+def _run_satellite_case(monkeypatch, raster):
+    import dtcc_core.datasets as datasets
+    from tests.datasets.live import test_datasets_live as live
 
-    (case,) = [case for case in CASES if case.dataset == "satellite_imagery"]
-    assert case.inconclusive is checks.flat_satellite_image
+    (case,) = [case for case in live.CASES if case.dataset == "satellite_imagery"]
+    monkeypatch.setattr(datasets, "satellite_imagery", lambda **kwargs: raster)
+    live.test_dataset_live(case)
+
+
+def test_the_satellite_case_skips_a_white_image(monkeypatch):
+    with pytest.raises(pytest.skip.Exception, match="near-white"):
+        _run_satellite_case(monkeypatch, _white_image(_satellite()))
+
+
+def test_the_satellite_case_fails_a_white_image_that_is_wrong_otherwise(monkeypatch):
+    white = _white_image(_satellite())
+    white.crs = "EPSG:4326"
+    with pytest.raises(AssertionError, match="CRS is EPSG:4326"):
+        _run_satellite_case(monkeypatch, white)
+
+
+def test_the_satellite_case_passes_imagery(monkeypatch):
+    _run_satellite_case(monkeypatch, _satellite())
+
+
+def test_transparent_edges_do_not_count_as_a_colour():
+    cloud = _white_image(_satellite())
+    cloud.data[:, :5] = 0
+    assert "near-white" in checks.flat_satellite_image(cloud)
+    assert checks.check_satellite_imagery(cloud, BBOX) == []
 
 
 def test_a_noise_point_far_above_the_ground_does_not_fail_the_heights():
