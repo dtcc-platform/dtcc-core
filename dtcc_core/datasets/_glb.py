@@ -26,6 +26,17 @@ class _GlbArtifact(NamedTuple):
     warnings: list[str]
 
 
+class _GlbGeometry(NamedTuple):
+    """What ``_glb_geometry`` returns, for ``_prepare_glb_artifact``."""
+
+    mesh: object
+    parts: list | None
+    sources: list
+    notes: list[str]
+    fields: list
+    coordinates: object
+
+
 def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
     """Return the mesh, CRS, extra vertex attributes, rendering, parts and
     manifest warnings of a GLB.
@@ -56,14 +67,7 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
     from pyproj import CRS
 
     from ..io.geojson import exported_coordinates, resolve_source_crs
-    from ..model import (
-        BuildingCollection,
-        City,
-        Mesh,
-        PointCloud,
-        StreamlineCollection,
-        Terrain,
-    )
+    from ..model import City, Mesh, PointCloud, StreamlineCollection
 
     if band is not None:
         raise ValueError('band applies to format="png", not "glb"')
@@ -74,6 +78,76 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
             f"this PointCloud has {len(obj.points):,}"
         )
     model = exported_coordinates(obj)
+    _glb_unreflect(obj, model)
+    lines = isinstance(model, StreamlineCollection)
+    geometry = _glb_geometry(model, points, lines)
+    if len(geometry.coordinates) == 0 or (
+        not points and not lines and len(geometry.mesh.faces) == 0
+    ):
+        reason = (
+            ""
+            if geometry.parts is None
+            else ": no building has LOD1, LOD2 or LOD3 MultiSurface geometry to mesh"
+        )
+        if isinstance(model, City):
+            reason = ": it has no terrain mesh, and" + reason[1:]
+        if lines:
+            reason = ": no streamline has two or more vertices"
+        raise ValueError(
+            f"Cannot write an empty {type(obj).__name__} as a canonical GLB{reason}"
+        )
+    if not np.isfinite(geometry.coordinates).all():
+        raise ValueError("Canonical GLB export requires finite vertex coordinates")
+    crs = resolve_source_crs(model, geometry.sources)
+    parsed = CRS.from_user_input(crs)
+    # glTF is in metres on every axis; a compound CRS lists its vertical axis.
+    if not parsed.is_projected or any(
+        axis.unit_conversion_factor != 1.0 for axis in parsed.axis_info
+    ):
+        raise ValueError(
+            f"Canonical GLB export requires a projected CRS in metres, not {crs!r}"
+        )
+    kind = type(obj).__name__
+    if not geometry.fields:
+        options = dict(
+            field=field, colormap=colormap, value_range=value_range, unit=unit
+        )
+        given = [name for name, value in options.items() if value is not None]
+        if given:
+            reason = (
+                f"this {kind} has none"
+                if isinstance(model, (Mesh, StreamlineCollection))
+                else f"a GLB of a {kind} has no Field colouring"
+            )
+            raise ValueError(
+                f"{', '.join(given)} applies to a GLB of a Mesh or "
+                f"StreamlineCollection with Fields; {reason}"
+            )
+        attributes = _glb_point_attributes(model) if points else {}
+        return _GlbArtifact(
+            geometry.mesh, crs, attributes, None, geometry.parts, geometry.notes
+        )
+    mesh, attributes, rendering = _glb_field_attributes(
+        obj,
+        geometry.mesh,
+        geometry.fields,
+        len(geometry.coordinates),
+        field,
+        colormap,
+        value_range,
+        unit,
+    )
+    return _GlbArtifact(mesh, crs, attributes, rendering, None, geometry.notes)
+
+
+def _glb_unreflect(obj, model):
+    """Reverse the vertex order of each triangle of the Mesh ``model``, or of
+    the City ``model``'s terrain meshes, when ``obj``'s root transform
+    reflects; leave any other ``model`` as it is."""
+    import numpy as np
+
+    from ..model import City, Mesh, Terrain
+
     # A reflecting root transform, baked into the vertices, reverses each
     # triangle's winding: reverse its vertex order back. Buildings are meshed
     # after the transform, so their winding is right already.
@@ -87,8 +161,23 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
         for item in meshes:
             if item is not None:
                 item.faces = np.asarray(item.faces).reshape(-1, 3)[:, ::-1].copy()
+
+
+def _glb_geometry(model, points, lines):
+    """Return the ``_GlbGeometry`` of ``model``: the mesh, parts, CRS
+    sources, warnings, Fields and vertex coordinates of its GLB, in its
+    exported frame.
+
+    ``points`` and ``lines`` say whether ``model`` is a PointCloud or a
+    StreamlineCollection. The mesh is ``model`` itself, the merged buildings
+    of a BuildingCollection, the merged terrain and buildings of a City, or
+    the written lines of a StreamlineCollection.
+    """
+    import numpy as np
+
+    from ..model import BuildingCollection, City
+
     mesh, parts, sources, notes = model, None, [], []
-    lines = isinstance(model, StreamlineCollection)
     if isinstance(model, (BuildingCollection, City)):
         mesh, parts, sources = _glb_building_parts(model.buildings)
         if len(parts) < len(model.buildings):
@@ -105,52 +194,7 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
     else:
         fields = [] if points else mesh.fields
         coordinates = model.points if points else mesh.vertices
-    if len(coordinates) == 0 or (not points and not lines and len(mesh.faces) == 0):
-        reason = (
-            ""
-            if parts is None
-            else ": no building has LOD1, LOD2 or LOD3 MultiSurface geometry to mesh"
-        )
-        if isinstance(model, City):
-            reason = ": it has no terrain mesh, and" + reason[1:]
-        if lines:
-            reason = ": no streamline has two or more vertices"
-        raise ValueError(
-            f"Cannot write an empty {type(obj).__name__} as a canonical GLB{reason}"
-        )
-    if not np.isfinite(coordinates).all():
-        raise ValueError("Canonical GLB export requires finite vertex coordinates")
-    crs = resolve_source_crs(model, sources)
-    parsed = CRS.from_user_input(crs)
-    # glTF is in metres on every axis; a compound CRS lists its vertical axis.
-    if not parsed.is_projected or any(
-        axis.unit_conversion_factor != 1.0 for axis in parsed.axis_info
-    ):
-        raise ValueError(
-            f"Canonical GLB export requires a projected CRS in metres, not {crs!r}"
-        )
-    kind = type(obj).__name__
-    if not fields:
-        options = dict(
-            field=field, colormap=colormap, value_range=value_range, unit=unit
-        )
-        given = [name for name, value in options.items() if value is not None]
-        if given:
-            reason = (
-                f"this {kind} has none"
-                if isinstance(model, (Mesh, StreamlineCollection))
-                else f"a GLB of a {kind} has no Field colouring"
-            )
-            raise ValueError(
-                f"{', '.join(given)} applies to a GLB of a Mesh or "
-                f"StreamlineCollection with Fields; {reason}"
-            )
-        attributes = _glb_point_attributes(model) if points else {}
-        return _GlbArtifact(mesh, crs, attributes, None, parts, notes)
-    mesh, attributes, rendering = _glb_field_attributes(
-        obj, mesh, fields, len(coordinates), field, colormap, value_range, unit
-    )
-    return _GlbArtifact(mesh, crs, attributes, rendering, None, notes)
+    return _GlbGeometry(mesh, parts, sources, notes, fields, coordinates)
 
 
 def _glb_field_attributes(
@@ -176,34 +220,14 @@ def _glb_field_attributes(
     a line segment that touches it is not written. A selection or Field that
     cannot be written raises.
     """
-    import matplotlib
     import numpy as np
 
     from ..io.meshes import _Z_UP_TO_Y_UP, _gltf_geometry
     from ..model import Mesh, StreamlineCollection
     from ..model.geometry.field_slice import _field_labels, _field_rows
-    from .package import _colormap, _value_range
 
-    kind = type(obj).__name__
     lines = isinstance(mesh, StreamlineCollection)
-    names = [item.name for item in fields]
-    if field is None and len(names) > 1:
-        field = _glb_field_default(obj, names)
-    if field is None:
-        if len(names) > 1:
-            raise ValueError(f"field is required for a {kind} with Fields {names}")
-        # The only Field is taken by its full name, even one containing ":".
-        field = name = names[0]
-        separator = component = ""
-    elif not isinstance(field, str):
-        raise ValueError(f"field must be a string, got {type(field).__name__}")
-    else:
-        name, separator, component = field.partition(":")
-    if not field:
-        raise ValueError("A GLB attribute is named after the Field; its name is empty")
-    if name not in names:
-        raise ValueError(f"{kind} has no field named {name!r}.")
-    item = fields[names.index(name)]
+    field, name, separator, component, item = _glb_select_field(obj, fields, field)
     counts = {"vertex": vertex_count}
     if not lines:
         counts["face"] = len(mesh.faces)
@@ -226,6 +250,77 @@ def _glb_field_attributes(
             f"Field '{name}' is a vector Field and needs a component, "
             f"for example '{name}:{labels[0]}'."
         )
+    values, colours, rendering = _glb_field_colours(
+        obj, item, name, field, rows, colormap, value_range, unit
+    )
+    if lines and len(_gltf_geometry(mesh, colours)[1]) == 0:
+        raise ValueError(
+            f"Cannot draw Field '{name}' on the streamlines as a GLB: every "
+            "segment has a vertex with a non-finite value"
+        )
+    if values.shape[1] == 3:
+        # A whole 3-component vector is stored in the node frame, as POSITION
+        # is; a 2-component one stays (east, north) in the model frame.
+        values = values @ _Z_UP_TO_Y_UP.T
+    raw = values.astype(np.float32)
+    if item.association == "face":
+        faces = np.asarray(mesh.faces)
+        mesh = Mesh(
+            vertices=np.asarray(mesh.vertices)[faces].reshape(-1, 3),
+            faces=np.arange(faces.size).reshape(-1, 3),
+            markers=mesh.markers,
+        )
+        raw, colours = np.repeat(raw, 3, axis=0), np.repeat(colours, 3, axis=0)
+    return mesh, {rendering.attribute: raw, "COLOR_0": colours}, rendering
+
+
+def _glb_select_field(obj, fields, field):
+    """Return the selection, name, ``:`` separator, component and Field that
+    ``field`` selects among ``fields``, the Fields of ``obj``.
+
+    The separator and component are empty when the selection names no
+    component. It raises when there are several Fields and neither ``field``
+    nor a declared default that names one of them, when ``field`` is not a
+    string, when the selection is empty, and when it names no Field of
+    ``fields``.
+    """
+    kind = type(obj).__name__
+    names = [item.name for item in fields]
+    if field is None and len(names) > 1:
+        field = _glb_field_default(obj, names)
+    if field is None:
+        if len(names) > 1:
+            raise ValueError(f"field is required for a {kind} with Fields {names}")
+        # The only Field is taken by its full name, even one containing ":".
+        field = name = names[0]
+        separator = component = ""
+    elif not isinstance(field, str):
+        raise ValueError(f"field must be a string, got {type(field).__name__}")
+    else:
+        name, separator, component = field.partition(":")
+    if not field:
+        raise ValueError("A GLB attribute is named after the Field; its name is empty")
+    if name not in names:
+        raise ValueError(f"{kind} has no field named {name!r}.")
+    return field, name, separator, component, fields[names.index(name)]
+
+
+def _glb_field_colours(obj, item, name, field, rows, colormap, value_range, unit):
+    """Return the values, ``COLOR_0`` colours and rendering of the ``rows``
+    selected by ``field`` from the Field ``item`` of ``obj``.
+
+    The values are ``rows`` with each invalid row set to 0.0, in the model
+    frame and not yet cast to float32.
+
+    A row with any non-finite component is written as 0.0 in every component
+    and is transparent. Values beyond float32, no finite row, and a
+    ``colormap`` or ``value_range`` that cannot be used raise.
+    """
+    import matplotlib
+    import numpy as np
+
+    from .package import _colormap, _value_range
+
     finite = np.isfinite(rows)
     if (np.abs(rows[finite]) > np.finfo(np.float32).max).any():
         raise ValueError(f"Field '{name}' has values beyond float32, as a GLB stores")
@@ -260,25 +355,7 @@ def _glb_field_attributes(
     colours = np.zeros((len(rows), 4), dtype=np.uint8)
     colours[valid, :3] = np.rint(linear_rgb[valid] * 255)
     colours[valid, 3] = 255
-    if lines and len(_gltf_geometry(mesh, colours)[1]) == 0:
-        raise ValueError(
-            f"Cannot draw Field '{name}' on the streamlines as a GLB: every "
-            "segment has a vertex with a non-finite value"
-        )
-    if values.shape[1] == 3:
-        # A whole 3-component vector is stored in the node frame, as POSITION
-        # is; a 2-component one stays (east, north) in the model frame.
-        values = values @ _Z_UP_TO_Y_UP.T
-    raw = values.astype(np.float32)
-    if item.association == "face":
-        faces = np.asarray(mesh.faces)
-        mesh = Mesh(
-            vertices=np.asarray(mesh.vertices)[faces].reshape(-1, 3),
-            faces=np.arange(faces.size).reshape(-1, 3),
-            markers=mesh.markers,
-        )
-        raw, colours = np.repeat(raw, 3, axis=0), np.repeat(colours, 3, axis=0)
-    return mesh, {attribute: raw, "COLOR_0": colours}, rendering
+    return values, colours, rendering
 
 
 def _linear_rgb(srgb):
