@@ -30,8 +30,8 @@ from shapely.geometry import Polygon
 import dtcc_core.datasets as datasets
 from dtcc_core.builder.meshing.tetgen import is_tetgen_available
 from dtcc_core.datasets import load_model_package, registry
+from dtcc_core.datasets._glb import _GLB_POINT_CAP
 from dtcc_core.datasets.dataset import DatasetDescriptor
-from dtcc_core.datasets.package import _GLB_POINT_CAP
 from dtcc_core.datasets.transport.base import TransportProviderResult, VehicleRecord
 from dtcc_core.io.data import cache as data_cache
 from dtcc_core.io.data import deso as deso_data

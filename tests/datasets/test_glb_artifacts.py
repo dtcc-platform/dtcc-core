@@ -16,8 +16,8 @@ from pyproj import Transformer
 
 import dtcc_core.datasets as datasets
 from dtcc_core.builder import building_from_footprint
+from dtcc_core.datasets import _glb as glb_module
 from dtcc_core.datasets import attach_dataset_context, load_model_package
-from dtcc_core.datasets import package as package_module
 from dtcc_core.datasets.city_footprints import CityFootprintsDataset
 from dtcc_core.datasets.schema import (
     DatasetArtifact,
@@ -1271,7 +1271,7 @@ def test_glb_no_markers_keep_one_node(tmp_path):
 
 
 def test_glb_markers_not_one_per_face_keep_one_node(tmp_path):
-    from dtcc_core.datasets.package import _write_glb_artifact
+    from dtcc_core.datasets._glb import _write_glb_artifact
 
     mesh = _split_mesh([-2, 0])
     # A canonical package refuses such a Mesh, so the GLB writer is called directly.
@@ -2147,7 +2147,7 @@ def _far_city():
     city = _full_city()
     mesh = city.terrain.mesh
     mesh.vertices = np.vstack([mesh.vertices, FAR])
-    buildings, _, _ = package_module._glb_building_parts(city.buildings)
+    buildings, _, _ = glb_module._glb_building_parts(city.buildings)
     return city, np.vstack([CITY_TERRAIN, buildings.vertices])
 
 
@@ -2310,8 +2310,8 @@ def test_glb_point_cloud_is_placed_with_its_root_transform_applied(tmp_path):
 
 
 def test_glb_point_cap_is_inclusive(tmp_path, monkeypatch):
-    assert package_module._GLB_POINT_CAP == 2_000_000
-    monkeypatch.setattr(package_module, "_GLB_POINT_CAP", len(VERTICES))
+    assert glb_module._GLB_POINT_CAP == 2_000_000
+    monkeypatch.setattr(glb_module, "_GLB_POINT_CAP", len(VERTICES))
 
     _export(_cloud(), tmp_path / "at")
     with pytest.raises(ValueError, match="at most 4 points; this PointCloud has 5"):

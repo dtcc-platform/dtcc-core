@@ -24,7 +24,7 @@ from affine import Affine
 import dtcc_core.datasets as datasets
 from dtcc_core.builder import building_from_footprint
 from dtcc_core.datasets import attach_dataset_context
-from dtcc_core.datasets.package import _GLB_POINT_CAP
+from dtcc_core.datasets._glb import _GLB_POINT_CAP
 from dtcc_core.datasets.printable_city_tiles import _layout, _realization
 from dtcc_core.io._http import Request, Response
 from dtcc_core.model import (
