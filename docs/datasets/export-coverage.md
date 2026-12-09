@@ -20,7 +20,7 @@ and fails when this page differs.
 |---|---|---|---|---|---|---|
 | `air_quality` | - | `SensorCollection` | yes | `geojson` | none | none |
 | `building_footprints` | - | `FootprintCollection` | yes | `geojson` | none | none |
-| `buildings` | - | `BuildingCollection` | yes | `geojson` | none | none |
+| `buildings` | - | `BuildingCollection` | yes | `geojson`, `glb` | none | none |
 | `built_up` | - | `Raster` | yes | `png`, `tif` | none | none |
 | `buses` | - | `VehicleCollection` | yes | `geojson` | none | none |
 | `calibration_grid` | - | `CalibrationGrid` | yes | `geojson` | geojson: crs_resolvable | none |
@@ -201,8 +201,9 @@ size and SHA-256 digest before use.
 
 ### GLB
 
-`terrain_surface_mesh` with `product="mesh"`, `city_surface_mesh` and
-`city_flat_mesh` offer it. Export needs a non-empty mesh, finite vertices and a
+`terrain_surface_mesh` with `product="mesh"`, `city_surface_mesh`,
+`city_flat_mesh` and `buildings` offer it. Export needs a non-empty mesh, or a
+building with LOD1, LOD2 or LOD3 MultiSurface geometry, finite vertices and a
 projected CRS; otherwise it raises before anything is written.
 
 1. The manifest entry has `format` `glb`, `media_type` `model/gltf-binary`,
@@ -222,6 +223,18 @@ projected CRS; otherwise it raises before anything is written.
    terrain can hide `terrain`. A vertex that no face uses is written in
    neither part, while `placement` `origin` and `bounds` count every vertex,
    so they can then extend beyond the split GLB's geometry.
+   A `buildings` GLB has one child node per building, in collection order,
+   each with its own mesh relative to the root. Its `name` is the building id
+   and its `extras`, which three.js copies to `userData`, hold `id` and the
+   building attributes, keys sorted; `id` is the building id, also when an
+   attribute is named `id`. Read the id from `userData.id`: `GLTFLoader`
+   sanitizes node names (it replaces whitespace and drops `[ ] . : /`), and
+   `userData.name` is the attribute `name` when a building has one. Each
+   building is meshed from the first of LOD3, LOD2 and LOD1 that is a
+   MultiSurface, without its semantic regions. A building without one, or
+   whose mesh has no triangles, is left out of the GLB and stays in the
+   canonical model; the manifest's `warnings` then say how many of the
+   buildings have no LOD1, LOD2 or LOD3 MultiSurface geometry to mesh.
 3. Load it with three.js `GLTFLoader`. GLBs in the same CRS line up when each
    is offset by one shared origin: subtract one file's root translation, or
    `placement.origin` mapped to `[x, z, -y]`. Use flat shading or

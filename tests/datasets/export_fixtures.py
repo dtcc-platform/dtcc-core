@@ -22,6 +22,7 @@ import rasterio
 from affine import Affine
 
 import dtcc_core.datasets as datasets
+from dtcc_core.builder import building_from_footprint
 from dtcc_core.datasets import attach_dataset_context
 from dtcc_core.datasets.printable_city_tiles import _layout, _realization
 from dtcc_core.io._http import Request, Response
@@ -175,7 +176,11 @@ def _buildings(variant, directory):
         return BuildingCollection()
     if variant != "populated":
         _unknown(variant)
-    return BuildingCollection(buildings=[_building()])
+    building = _building()
+    # A LOD1 solid, the surface geometry a GLB is meshed from.
+    solid = building_from_footprint(_square(X0, Y0), 12.5)
+    building.add_geometry(solid.get_geometry(GeometryType.LOD1), GeometryType.LOD1)
+    return BuildingCollection(buildings=[building])
 
 
 def _city(variant, directory):

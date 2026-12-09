@@ -13,6 +13,7 @@ import pytest
 from pyproj import Transformer
 
 import dtcc_core.datasets as datasets
+from dtcc_core.builder import building_from_footprint
 from dtcc_core.datasets import attach_dataset_context, load_model_package
 from dtcc_core.datasets.schema import (
     DatasetArtifact,
@@ -22,7 +23,18 @@ from dtcc_core.datasets.schema import (
     RasterPlacement,
     RasterRendering,
 )
-from dtcc_core.model import BuildingCollection, Field, Mesh, PointCloud, VolumeMesh
+from dtcc_core.model import (
+    Building,
+    BuildingCollection,
+    Field,
+    GeometryType,
+    Mesh,
+    MultiSurface,
+    PointCloud,
+    SemanticRegion,
+    Surface,
+    VolumeMesh,
+)
 from dtcc_core.model.geometry.transform import Transform
 
 TO_WGS84 = Transformer.from_crs("EPSG:3006", "EPSG:4326", always_xy=True)
@@ -64,6 +76,53 @@ def _without_crs():
     return mesh
 
 
+def _footprint(x, y, size=10.0):
+    return np.array(
+        [[x, y, 0.0], [x + size, y, 0.0], [x + size, y + size, 0.0], [x, y + size, 0.0]]
+    )
+
+
+def _building(id, x=319880.0, y=6397880.0, height=12.0, attributes=None):
+    """A LOD1 block from z 3 on a 10 m square footprint, with its LOD0 footprint."""
+    return building_from_footprint(
+        _footprint(x, y), height, ground_height=3.0, id=id, attributes=attributes
+    )
+
+
+def _changed(change):
+    """A collection of one building, changed by ``change(building)``."""
+    building = _building("a")
+    change(building)
+    return _collection(building)
+
+
+def _geographic(building):
+    building.transform.srs = "EPSG:4326"
+
+
+def _non_finite(building):
+    building.get_geometry(GeometryType.LOD1).surfaces[1].vertices[0, 2] = np.inf
+
+
+def _moved(building):
+    building.transform.affine[0, 3] = 100.0
+
+
+def _footprint_only(id, x=319900.0, y=6397900.0):
+    building = Building(id=id)
+    building.add_geometry(Surface(vertices=_footprint(x, y)), GeometryType.LOD0)
+    return building
+
+
+def _collection(*buildings, crs=None):
+    collection = _attach(
+        BuildingCollection(buildings=list(buildings)), datasets.buildings
+    )
+    if crs is not None:
+        collection.dataset_context.metadata.crs = crs
+    return collection
+
+
 # Admission
 
 
@@ -82,7 +141,22 @@ def _without_crs():
         ),
         (
             lambda: _attach(BuildingCollection(), datasets.buildings),
-            "not available for BuildingCollection",
+            "empty BuildingCollection as a canonical GLB",
+        ),
+        (
+            lambda: _collection(_footprint_only("a"), _footprint_only("b")),
+            "no building has LOD1, LOD2 or LOD3 MultiSurface geometry to mesh",
+        ),
+        (lambda: _collection(_building("a"), crs=[]), "source CRS"),
+        (lambda: _changed(_geographic), "projected CRS in metres, not 'EPSG:4326'"),
+        # mesh() refuses the ring before the GLB's own finite-vertex check.
+        (lambda: _changed(_non_finite), "finite"),
+        # As for GeoJSON: a collection has no root transform, and a building's
+        # own transform has no composition rule.
+        (lambda: _changed(_moved), "non-identity transform"),
+        (
+            lambda: _collection(_building("a", attributes={"area": np.nan})),
+            r"attributes\['area'\] must be a finite JSON number",
         ),
         (_without_crs, "source CRS"),
         (lambda: _mesh(srs="EPSG:4326"), "projected CRS in metres, not 'EPSG:4326'"),
@@ -1134,3 +1208,343 @@ def test_mesh_save_glb_does_not_split(tmp_path):
     [node] = gltf.nodes
     assert node.mesh == 0 and not node.children
     assert len(gltf.meshes) == 1
+
+
+# Buildings
+
+MIXED = {
+    "name": "Vårdcentral Ängen",
+    "storeys": 3,
+    "area": 101.5,
+    "listed": False,
+    "note": None,
+    "label": "",
+    "tags": ["a", 1, None, []],
+    "source": {"id": "s-1", "parts": [], "extra": {}},
+    "id": "attribute-id",
+}
+HEIGHTS = {"c": 12.0, "a": 20.0, "b": 6.0}
+
+
+def _buildings():
+    """Three blocks of different heights, not in id order; ``a`` has MIXED."""
+    return _collection(
+        _building("c", 319880.0, 6397880.0, HEIGHTS["c"]),
+        _building("a", 319930.0, 6397900.0, HEIGHTS["a"], MIXED),
+        _building("b", 319905.0, 6397950.0, HEIGHTS["b"]),
+    )
+
+
+def _restored(root, arrays):
+    """A part's POSITION with the root translation, back in the z-up model frame."""
+    x, y, z = (arrays["POSITION"] + root.translation).T
+    return np.column_stack([x, -z, y])
+
+
+def test_glb_buildings_one_node_per_building(tmp_path):
+    collection = _buildings()
+    package, artifact = _export(collection, tmp_path / "pkg")
+
+    gltf, root, parts = _read_parts(package, artifact)
+
+    assert gltf.scenes[gltf.scene].nodes == [0]
+    assert root.mesh is None
+    children = [gltf.nodes[index] for index in root.children]
+    assert [node.name for node in children] == ["c", "a", "b"]
+    assert [node.mesh for node in children] == [0, 1, 2]
+    assert len(gltf.meshes) == 3
+    assert all(node.translation is None and not node.children for node in children)
+    for primitive, arrays in parts.values():
+        assert set(arrays) == {"POSITION", "indices"}
+        assert primitive.mode == pygltflib.TRIANGLES
+        assert primitive.material is None
+        indices = gltf.accessors[primitive.indices]
+        assert indices.componentType == pygltflib.UNSIGNED_INT
+        position = gltf.accessors[primitive.attributes.POSITION]
+        assert position.componentType == pygltflib.FLOAT
+    assert gltf.materials == []
+    assert (artifact.format, artifact.media_type, artifact.data_kind) == (
+        "glb",
+        "model/gltf-binary",
+        "mesh",
+    )
+    assert artifact.crs is None and artifact.bounds is None
+    assert artifact.rendering is None
+    assert type(artifact.placement) is MeshPlacement
+    assert artifact.placement.crs == "EPSG:3006"
+    assert package.manifest.warnings == []
+
+
+def test_glb_buildings_extras_hold_the_id_and_attributes(tmp_path):
+    collection = _buildings()
+    package, artifact = _export(collection, tmp_path / "pkg")
+
+    gltf, root, _ = _read_parts(package, artifact)
+
+    for index, building in zip(root.children, collection.buildings, strict=True):
+        extras = gltf.nodes[index].extras
+        assert extras == {**building.attributes, "id": building.id}
+        assert list(extras) == sorted(extras)
+    extras = gltf.nodes[root.children[1]].extras
+    # The building id wins over an attribute "id".
+    assert extras["id"] == "a"
+    # Null and empty values are written, not dropped.
+    for key in ("note", "label", "tags", "source"):
+        assert extras[key] == MIXED[key]
+
+
+def test_glb_buildings_keep_each_building_mesh(tmp_path):
+    collection = _buildings()
+    package, artifact = _export(collection, tmp_path / "pkg")
+
+    _, root, parts = _read_parts(package, artifact)
+
+    for building in collection.buildings:
+        _, arrays = parts[building.id]
+        restored = _restored(root, arrays)
+        source = building.flatten_geometry(GeometryType.LOD1).mesh(
+            weld=True, snap=0.005
+        )
+        triangles = restored[arrays["indices"].reshape(-1, 3)]
+        assert triangles == pytest.approx(source.vertices[source.faces], abs=1e-3)
+        assert restored[:, 2].min() == 3.0
+        assert restored[:, 2].max() == 3.0 + HEIGHTS[building.id]
+
+
+def test_glb_buildings_placement_covers_every_building(tmp_path):
+    package, artifact = _export(_buildings(), tmp_path / "pkg")
+
+    gltf, root, parts = _read_parts(package, artifact)
+
+    placement = artifact.placement
+    assert placement.bounds == [319880.0, 6397880.0, 3.0, 319940.0, 6397960.0, 23.0]
+    assert placement.origin == [319910.0, 6397920.0, 13.0]
+    x, y, z = placement.origin
+    assert root.translation == [x, z, -y]
+    restored = np.vstack([_restored(root, arrays) for _, arrays in parts.values()])
+    bounds = [*restored.min(axis=0), *restored.max(axis=0)]
+    assert bounds == pytest.approx(placement.bounds, abs=1e-3)
+
+
+def test_glb_buildings_without_surface_geometry_are_left_out(tmp_path):
+    collection = _collection(
+        _building("a"),
+        _footprint_only("b"),
+        _building("c", 319930.0),
+        _footprint_only("d", 319950.0),
+    )
+    package, artifact = _export(collection, tmp_path / "pkg")
+
+    gltf, root, _ = _read_parts(package, artifact)
+
+    assert [gltf.nodes[index].name for index in root.children] == ["a", "c"]
+    warning = (
+        "2 of 4 buildings have no LOD1, LOD2 or LOD3 MultiSurface geometry to mesh"
+    )
+    assert package.manifest.warnings == [warning]
+    manifest = json.loads(package.manifest_path.read_text())
+    assert manifest["warnings"] == [warning]
+    # The left-out buildings lie outside the placement.
+    assert artifact.placement.bounds == [
+        319880.0,
+        6397880.0,
+        3.0,
+        319940.0,
+        6397890.0,
+        15.0,
+    ]
+    restored = load_model_package(package.path)
+    assert [building.id for building in restored.buildings] == ["a", "b", "c", "d"]
+
+
+def test_glb_buildings_sit_on_their_geojson_footprints(tmp_path):
+    collection = _buildings()
+    package, artifact = _export(collection, tmp_path / "pkg")
+
+    _, root, parts = _read_parts(package, artifact)
+
+    features = collection.to_geojson(crs="EPSG:4326")["features"]
+    assert [feature["id"] for feature in features] == ["c", "a", "b"]
+    for feature in features:
+        _, arrays = parts[feature["id"]]
+        corners = np.unique(_restored(root, arrays)[:, :2].round(3), axis=0)
+        lon, lat = TO_WGS84.transform(*corners.T)
+        ring = feature["geometry"]["coordinates"][0]
+        expected = sorted({tuple(position[:2]) for position in ring})
+        assert np.array(sorted(zip(lon, lat, strict=True))) == pytest.approx(
+            np.array(expected), abs=1e-9
+        )
+
+
+@pytest.mark.parametrize("name", ["pkg", "pkg.dtccpkg"])
+def test_glb_buildings_package_reloads_and_reexports(tmp_path, name):
+    collection = _collection(_building("a", attributes=MIXED), _footprint_only("b"))
+    first_package, first = _export(collection, tmp_path / f"first-{name}")
+
+    restored = load_model_package(tmp_path / f"first-{name}")
+    second_package, second = _export(restored, tmp_path / f"second-{name}")
+
+    assert type(restored) is BuildingCollection
+    assert [building.id for building in restored.buildings] == ["a", "b"]
+    assert second.placement == first.placement
+    assert second.sha256 == first.sha256
+    # The restored context carries the warning; it is not repeated.
+    assert len(first_package.manifest.warnings) == 1
+    assert second_package.manifest.warnings == first_package.manifest.warnings
+
+
+UNMESHED = " buildings have no LOD1, LOD2 or LOD3 MultiSurface geometry to mesh"
+
+
+@pytest.mark.parametrize(
+    "heights", [(12.0,), (12.0, 20.0), (12.0, 20.0, 30.0)], ids=["1", "2", "3"]
+)
+def test_glb_buildings_take_their_most_detailed_lod(tmp_path, heights):
+    building = _building("a", height=heights[0])
+    for lod, height in zip(
+        (GeometryType.LOD2, GeometryType.LOD3), heights[1:], strict=False
+    ):
+        block = _building("block", height=height).get_geometry(GeometryType.LOD1)
+        building.add_geometry(block, lod)
+
+    _, artifact = _export(_collection(building), tmp_path / "pkg")
+
+    assert artifact.placement.bounds[5] == 3.0 + heights[-1]
+
+
+def test_glb_buildings_with_an_empty_mesh_are_left_out(tmp_path):
+    empty = Building(id="b")
+    empty.add_geometry(MultiSurface(), GeometryType.LOD1)
+    package, artifact = _export(_collection(_building("a"), empty), tmp_path / "pkg")
+
+    gltf, root, _ = _read_parts(package, artifact)
+
+    assert [gltf.nodes[index].name for index in root.children] == ["a"]
+    assert package.manifest.warnings == [f"1 of 2{UNMESHED}"]
+
+
+def _declared_3008(cleared=None):
+    """Building "a" with EPSG:3008 declared on its footprint and on each LOD1
+    surface, as building_from_footprint puts it, but not on the LOD1
+    MultiSurface; ``cleared`` ("footprint" or "surfaces") loses its srs."""
+    footprint = Surface(
+        vertices=_footprint(319880.0, 6397880.0), transform=Transform(srs="EPSG:3008")
+    )
+    building = building_from_footprint(footprint, 12.0, id="a")
+    if cleared == "footprint":
+        building.get_geometry(GeometryType.LOD0).transform.srs = ""
+    if cleared == "surfaces":
+        for surface in building.get_geometry(GeometryType.LOD1).surfaces:
+            surface.transform.srs = ""
+    return building
+
+
+@pytest.mark.parametrize(
+    "context_crs, cleared",
+    [(["EPSG:3006"], None), ([], None), (["EPSG:3006"], "surfaces")],
+    ids=["declared", "no-context-crs", "footprint-only"],
+)
+def test_glb_buildings_take_the_crs_their_geojson_resolves(
+    tmp_path, context_crs, cleared
+):
+    collection = _collection(_declared_3008(cleared), crs=context_crs)
+
+    _, artifact = _export(collection, tmp_path / "pkg")
+
+    native = collection.to_geojson()
+    assert artifact.placement.crs == native["crs"]["properties"]["name"] == "EPSG:3008"
+    ring = collection.to_geojson(crs="EPSG:4326")["features"][0]["geometry"]
+    lon = [position[0] for position in ring["coordinates"][0]]
+    west, _, east, _ = artifact.placement.bounds_wgs84
+    assert [west, east] == pytest.approx([min(lon), max(lon)], abs=1e-6)
+
+
+def test_glb_buildings_take_the_crs_declared_on_the_meshed_surfaces(tmp_path):
+    # GeoJSON places the footprint, which declares nothing here, and with no
+    # context CRS it raises; the GLB places the LOD1 surfaces, which declare.
+    collection = _collection(_declared_3008("footprint"), crs=[])
+
+    _, artifact = _export(collection, tmp_path / "pkg")
+
+    assert artifact.placement.crs == "EPSG:3008"
+
+
+def test_glb_buildings_mesh_semantic_surfaces_without_their_regions(tmp_path):
+    plain = _collection(_building("a"), _building("b", 319930.0))
+    semantic = _collection(_building("a"), _building("b", 319930.0))
+    roof = SemanticRegion("urn:test:roof", indices=np.array([1]))
+    semantic.buildings[1].get_geometry(GeometryType.LOD1).regions = [roof]
+
+    _, first = _export(plain, tmp_path / "plain")
+    _, second = _export(semantic, tmp_path / "semantic")
+
+    assert second.sha256 == first.sha256
+
+
+def test_glb_buildings_warning_replaces_an_earlier_count(tmp_path):
+    _export(_collection(_building("a"), _footprint_only("b")), tmp_path / "first")
+    restored = load_model_package(tmp_path / "first")
+    assert restored.dataset_context.warnings == [f"1 of 2{UNMESHED}"]
+    restored.buildings.append(_footprint_only("c", 319950.0))
+
+    package, _ = _export(restored, tmp_path / "second")
+
+    assert package.manifest.warnings == [f"2 of 3{UNMESHED}"]
+    assert restored.dataset_context.warnings == [f"1 of 2{UNMESHED}"]
+
+
+def _lowercase_collection():
+    building = _building("a")
+    for surface in building.get_geometry(GeometryType.LOD1).surfaces:
+        surface.transform.srs = "epsg:3006"
+    return _collection(building)
+
+
+@pytest.mark.parametrize(
+    "make",
+    [lambda: _mesh(srs="epsg:3006"), _lowercase_collection],
+    ids=["mesh", "buildings"],
+)
+def test_glb_placement_spells_the_crs_as_pyproj_does(tmp_path, make):
+    _, artifact = _export(make(), tmp_path / "pkg")
+
+    assert artifact.placement.crs == "EPSG:3006"
+
+
+def _footprint_3008(id="l0"):
+    building = _footprint_only(id)
+    building.get_geometry(GeometryType.LOD0).transform.srs = "EPSG:3008"
+    return building
+
+
+def test_glb_buildings_take_the_crs_of_footprints_left_out(tmp_path):
+    # "a" declares nothing; only the footprint of the left-out "l0" does.
+    collection = _collection(_building("a"), _footprint_3008())
+
+    _, artifact = _export(collection, tmp_path / "pkg")
+
+    native = collection.to_geojson()
+    assert artifact.placement.crs == native["crs"]["properties"]["name"] == "EPSG:3008"
+
+
+def test_glb_buildings_refuse_a_footprint_crs_conflict_as_geojson_does(tmp_path):
+    collection = _collection(_declared_3008(), _footprint_3008())
+    collection.buildings[0].get_geometry(GeometryType.LOD0).transform.srs = "EPSG:3006"
+    for surface in collection.buildings[0].get_geometry(GeometryType.LOD1).surfaces:
+        surface.transform.srs = "EPSG:3006"
+
+    with pytest.raises(ValueError, match="Conflicting CRS declarations"):
+        collection.to_geojson()
+    with pytest.raises(ValueError, match="Conflicting CRS declarations"):
+        _export(collection, tmp_path / "pkg")
+    assert not any(tmp_path.iterdir())
+
+
+def test_glb_buildings_keep_an_unrelated_warning_that_ends_alike(tmp_path):
+    upstream = f"upstream: 2{UNMESHED}"
+    collection = _collection(_building("a"), _footprint_only("b"))
+    collection.dataset_context.warnings = [upstream]
+
+    package, _ = _export(collection, tmp_path / "pkg")
+
+    assert package.manifest.warnings == [upstream, f"1 of 2{UNMESHED}"]

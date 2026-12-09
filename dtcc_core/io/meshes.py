@@ -1,6 +1,7 @@
 # Copyright(C) 2023 Anders Logg and Dag Wästberg
 # Licensed under the MIT License
 
+import json
 import re
 from copy import copy as _shallow_copy
 from functools import partial
@@ -544,6 +545,25 @@ def _save_xdmf_volume_mesh(mesh, path):
 _Z_UP_TO_Y_UP = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]])
 
 
+class _GLTF2(pygltflib.GLTF2):
+    """A pygltflib GLTF2 that writes each node's ``extras`` as given.
+
+    pygltflib leaves out every null and empty value (``None``, ``""``, ``[]``
+    and ``{}``) when it writes JSON, also inside ``extras``. Node ``extras``
+    are written again here, in full; all other output is pygltflib's.
+    """
+
+    def to_json(self, **kwargs):
+        text = super().to_json(**kwargs)
+        if not any(node.extras for node in self.nodes):
+            return text
+        data = json.loads(text)
+        for node, written in zip(self.nodes, data["nodes"], strict=True):
+            if node.extras:
+                written["extras"] = node.extras
+        return json.dumps(data, **kwargs)
+
+
 def _save_gltf_mesh(mesh, path, attributes=None, parts=None):
     """Save a triangle mesh as glTF 2.0 (.gltf with a .bin file, or .glb).
 
@@ -563,12 +583,14 @@ def _save_gltf_mesh(mesh, path, attributes=None, parts=None):
     below 255, so the surface around those vertices is not drawn.
 
     Without ``parts`` the scene has one node, with the translation and the
-    mesh. ``parts`` maps child node names to arrays of face indices: the root
+    mesh. ``parts`` is a list of ``(name, face indices, extras)``: the root
     node then keeps the translation and has no mesh, and each part becomes a
-    named child node, in order, with its own mesh of those faces. A part holds
-    only the vertices its faces use, re-indexed, with the attributes sliced to
-    them, so a vertex shared by two parts is written in both. All parts are
-    relative to the same translation and share the one material.
+    child node, in order, named ``name``, with ``extras`` (a JSON-compatible
+    dict, written as given; empty for none) and its own mesh of those faces.
+    A part holds only the vertices its faces use, re-indexed, with the
+    attributes sliced to them, so a vertex shared by two parts is written in
+    both. All parts are relative to the same translation and share the one
+    material.
     """
     faces = np.asarray(mesh.faces)
     vertices = np.asarray(mesh.vertices, dtype=np.float64)
@@ -584,7 +606,7 @@ def _save_gltf_mesh(mesh, path, attributes=None, parts=None):
     positions = (vertices - origin).astype(np.float32)
     extra = attributes or {}
 
-    model = pygltflib.GLTF2()
+    model = _GLTF2()
     model.scenes.append(pygltflib.Scene(nodes=[0]))
     model.scene = 0
     if parts is None:
@@ -597,8 +619,8 @@ def _save_gltf_mesh(mesh, path, attributes=None, parts=None):
             )
         )
         pieces = []
-        for index, (name, part) in enumerate(parts.items()):
-            model.nodes.append(pygltflib.Node(name=name, mesh=index))
+        for index, (name, part, extras) in enumerate(parts):
+            model.nodes.append(pygltflib.Node(name=name, mesh=index, extras=extras))
             used, inverse = np.unique(faces[part], return_inverse=True)
             pieces.append((inverse.reshape(-1, 3), used))
     if "COLOR_0" in extra:
