@@ -8,7 +8,7 @@ from pyproj import Geod
 
 from ._weather_history import _Client, _guard, _link, _output_point
 from ._weather_history_open_meteo import _VARIABLES
-from ._weather_history_smhi import _PARAMETERS, _ROOT, _consistent_positions, _interval
+from ._weather_history_smhi import _PARAMETERS, _ROOT, _interval
 from .dataset import DatasetDescriptor, DatasetUpstreamError
 
 _ERA5_DOCUMENTATION = "https://open-meteo.com/en/docs/historical-weather-api"
@@ -94,7 +94,6 @@ def _near_positions(station, entry, args, geod):
                 distance_m=distance,
             )
         )
-    _consistent_positions(positions, positions, geod)
     return [p for p in positions if p["distance_m"] <= args.max_distance_m]
 
 

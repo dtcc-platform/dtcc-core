@@ -57,30 +57,53 @@ def _positions(station, start, end, lon, lat, geod):
             raise ValueError("Invalid station position")
         distance = float(geod.inv(lon, lat, x, y)[2])
         segments.append(
-            {
-                "start": max(left, start),
-                "end": min(right, end),
-                "longitude": x,
-                "latitude": y,
-                "height": z,
-                "distance_m": distance,
-            }
+            (
+                left,
+                {
+                    "start": max(left, start),
+                    "end": min(right, end),
+                    "longitude": x,
+                    "latitude": y,
+                    "height": z,
+                    "distance_m": distance,
+                },
+            )
         )
-    if not _covers([(p["start"], p["end"]) for p in segments], start, end):
+    if not _covers([(p["start"], p["end"]) for _left, p in segments], start, end):
         return None
-    segments.sort(key=lambda p: p["start"])
-    return segments
+    segments.sort(
+        key=lambda item: (
+            item[1]["start"],
+            item[0],
+            item[1]["end"],
+            item[1]["longitude"],
+            item[1]["latitude"],
+            item[1]["height"],
+        )
+    )
+    return [segment for _left, segment in segments]
 
 
 def _consistent_positions(first, second, geod):
-    for a in first:
-        for b in second:
-            if a["start"] < b["end"] and b["start"] < a["end"]:
-                if (
+    cuts = sorted(
+        {p["start"] for p in first}
+        | {p["end"] for p in first}
+        | {p["start"] for p in second}
+        | {p["end"] for p in second}
+    )
+    for left, right in zip(cuts, cuts[1:], strict=False):
+        a_active = [p for p in first if p["start"] <= left and right <= p["end"]]
+        b_active = [p for p in second if p["start"] <= left and right <= p["end"]]
+        if not a_active or not b_active:
+            continue
+        for group, other in ((a_active, b_active), (b_active, a_active)):
+            for a in group:
+                if not any(
                     geod.inv(
                         a["longitude"], a["latitude"], b["longitude"], b["latitude"]
                     )[2]
-                    > 1
+                    <= 1
+                    for b in other
                 ):
                     raise ValueError("Inconsistent station positions across parameters")
 
@@ -116,7 +139,7 @@ def _station_documents(args, client, entries, station_id, query, excluded, error
     """Collect an eligible station's metadata and maximum historical distance."""
     start, end, lon, lat, geod = query
     documents, position_history = {}, []
-    all_positions = []
+    seen_positions = []
     distance = 0.0
     for name in sorted(args.parameter_names):
         try:
@@ -129,8 +152,8 @@ def _station_documents(args, client, entries, station_id, query, excluded, error
                     farthest = max(p["distance_m"] for p in current)
                     if farthest > args.max_distance_m:
                         return None
-                    _consistent_positions(current, current, geod)
-                    _consistent_positions(all_positions, current, geod)
+                    for prior in seen_positions:
+                        _consistent_positions(prior, current, geod)
                     title = station["title"]
                     if not isinstance(title, str) or not title.strip():
                         raise ValueError("Missing SMHI station title")
@@ -147,7 +170,7 @@ def _station_documents(args, client, entries, station_id, query, excluded, error
             )
             return None
         position_history = position_history or current
-        all_positions.extend(current)
+        seen_positions.append(current)
         distance = max(distance, farthest)
         documents[name] = station
     return documents, position_history, distance
