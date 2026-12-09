@@ -189,7 +189,11 @@ def _city(variant, directory):
     if variant != "populated":
         _unknown(variant)
     city = City()
-    city.add_building(_building())
+    # A terrain mesh under the LOD1 building, the geometry a GLB writes.
+    faces = np.array([[0, 1, 2], [0, 2, 3]])
+    city.add_terrain(Mesh(vertices=_square(X0 - 25.0, Y0 - 25.0, 100.0), faces=faces))
+    [building] = _buildings("populated", directory).buildings
+    city.add_building(building)
     return city
 
 

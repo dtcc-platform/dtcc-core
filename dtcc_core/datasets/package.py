@@ -172,17 +172,19 @@ def export_model_package(
     recorded unit. An option that does not apply raises before anything is
     written.
 
-    Canonical format="glb" writes a map-placed GLB of a Mesh or a
-    BuildingCollection, the types that admit it, in a projected CRS. Positions
-    are float32 relative to the placement origin recorded in the manifest. A
-    Mesh with both negative (ground) and non-negative face markers is split
-    into ``terrain`` and ``buildings`` child nodes of the root. A
-    BuildingCollection gives one child node per building with LOD1, LOD2 or
-    LOD3 MultiSurface geometry, named by the building id, with the id and the attributes as
-    node extras; the manifest warnings count the buildings left out. On a
-    Mesh with Fields, field selects the Field written as a raw vertex
-    attribute and as colours, which colormap, value_range and unit control as
-    for PNG; band does not apply. Legacy packages refuse glb.
+    Canonical format="glb" writes a map-placed GLB of a Mesh, a
+    BuildingCollection or a City, the types that admit it, in a projected
+    CRS. Positions are float32 relative to the placement origin recorded in
+    the manifest. A Mesh with both negative (ground) and non-negative face
+    markers is split into ``terrain`` and ``buildings`` child nodes of the
+    root. A BuildingCollection gives one child node per building with LOD1,
+    LOD2 or LOD3 MultiSurface geometry, named by the building id, with the id
+    and the attributes as node extras; the manifest warnings count the
+    buildings left out. A City gives a ``terrain`` child node with its
+    terrain mesh, then a ``buildings`` child node holding those building
+    nodes. On a Mesh with Fields, field selects the Field written as a raw
+    vertex attribute and as colours, which colormap, value_range and unit
+    control as for PNG; band does not apply. Legacy packages refuse glb.
     """
     options = dict(
         field=field, band=band, colormap=colormap, value_range=value_range, unit=unit
@@ -465,8 +467,10 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
     The mesh is in its exported frame. A BuildingCollection is merged into one
     mesh with one part per building, from ``_glb_building_parts``, and is
     geometry only; the buildings it leaves out are counted in one warning,
-    which replaces an earlier count in the model's context. A Mesh has no
-    parts here. Without Fields the GLB is geometry
+    which replaces an earlier count in the model's context. A City is merged
+    the same way, with its terrain mesh, into the parts of
+    ``_glb_city_parts``, and is geometry only. A Mesh has no parts here.
+    Without Fields the GLB is geometry
     only, with no attributes and no rendering. Otherwise one Field, selected
     by ``field`` as for PNG, is written as a raw float32 attribute
     ``_<NAME>`` and as ``COLOR_0``, mapped through ``colormap`` over
@@ -480,9 +484,9 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
     three components are stored in glTF's y-up node frame, as POSITION is,
     and two stay ``(east, north)`` in the model frame. Non-finite values are
     written as 0.0 with ``COLOR_0`` alpha 0; a vector with any non-finite
-    component is written as 0.0 in every component. An empty mesh or
-    collection, non-finite vertices, a model without a projected CRS and an
-    option that does not apply raise before anything is written.
+    component is written as 0.0 in every component. An empty mesh,
+    collection or City, non-finite vertices, a model without a projected CRS
+    and an option that does not apply raise before anything is written.
     """
     import re
 
@@ -492,24 +496,28 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
 
     from ..io.geojson import exported_coordinates, resolve_source_crs
     from ..io.meshes import _Z_UP_TO_Y_UP
-    from ..model import BuildingCollection, Mesh
+    from ..model import BuildingCollection, City, Mesh
     from ..model.geometry.field_slice import _field_labels, _field_rows
 
     if band is not None:
         raise ValueError('band applies to format="png", not "glb"')
     model = exported_coordinates(obj)
     mesh, parts, sources, notes = model, None, [], []
-    if isinstance(model, BuildingCollection):
+    if isinstance(model, (BuildingCollection, City)):
         mesh, parts, sources = _glb_building_parts(model.buildings)
         if len(parts) < len(model.buildings):
             count = len(model.buildings)
             notes = [f"{count - len(parts)} of {count}{_UNMESHED_BUILDINGS}"]
+    if isinstance(model, City):
+        mesh, parts = _glb_city_parts(model, mesh, parts, sources)
     if len(mesh.vertices) == 0 or len(mesh.faces) == 0:
         reason = (
             ""
             if parts is None
             else ": no building has LOD1, LOD2 or LOD3 MultiSurface geometry to mesh"
         )
+        if isinstance(model, City):
+            reason = ": it has no terrain mesh, and" + reason[1:]
         raise ValueError(
             f"Cannot write an empty {type(obj).__name__} as a canonical GLB{reason}"
         )
@@ -526,9 +534,13 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
         )
         given = [name for name, value in options.items() if value is not None]
         if given:
+            reason = (
+                "this Mesh has none"
+                if parts is None
+                else f"a GLB of a {type(obj).__name__} has no Field colouring"
+            )
             raise ValueError(
-                f"{', '.join(given)} applies to a GLB of a Mesh with Fields; "
-                f"this {type(obj).__name__} has none"
+                f"{', '.join(given)} applies to a GLB of a Mesh with Fields; {reason}"
             )
         return mesh, crs, {}, None, parts, notes
 
@@ -697,6 +709,49 @@ def _glb_building_parts(buildings):
     return mesh, parts, [source for source in sources if source is not None]
 
 
+def _glb_city_parts(city, buildings, parts, sources):
+    """Return the merged mesh and GLB parts of ``city``.
+
+    ``buildings``, ``parts`` and ``sources`` are what ``_glb_building_parts``
+    returns for the city's buildings. The terrain mesh is the mesh of the
+    first terrain whose mesh has faces. The parts are ``terrain``, all its
+    faces, when there is one, then ``buildings``, a group of the building
+    parts, when there is one. The merged mesh holds the terrain mesh first,
+    then the buildings. That terrain object and its mesh are added to
+    ``sources``. Trees, any other children, other terrains and terrain
+    rasters are not written.
+    """
+    import numpy as np
+
+    from ..model import Mesh, Terrain
+
+    written = [
+        (node, node.mesh)
+        for node in city.children.get(Terrain, [])
+        if node.mesh is not None and len(node.mesh.faces) > 0
+    ]
+    terrain = Mesh()
+    if written:
+        sources += written[0]
+        terrain = written[0][1]
+    vertex_count, face_count = len(terrain.vertices), len(terrain.faces)
+    groups = [("terrain", np.arange(face_count), {})] if face_count else []
+    if parts:
+        shifted = [(name, faces + face_count, extras) for name, faces, extras in parts]
+        groups.append(("buildings", shifted, {}))
+    if not groups:
+        return Mesh(), []
+    vertices = [np.asarray(m.vertices, dtype=np.float64) for m in (terrain, buildings)]
+    # int64 throughout: uint64 terrain faces and int64 ones would stack as float.
+    faces = [np.asarray(m.faces, dtype=np.int64) for m in (terrain, buildings)]
+    faces[1] = faces[1] + vertex_count
+    mesh = Mesh(
+        vertices=np.vstack([v.reshape(-1, 3) for v in vertices]),
+        faces=np.vstack([f.reshape(-1, 3) for f in faces]),
+    )
+    return mesh, groups
+
+
 def _glb_field_default(obj, names):
     """Return the glb ``field`` default of ``obj``'s Dataset export entry.
 
@@ -733,8 +788,10 @@ def _write_glb_artifact(
     Without them, a mesh with one marker per face, some negative (ground) and
     some not, is split into two child nodes: ``terrain``, the faces with
     negative markers, then ``buildings``, the rest. Any other mesh is one
-    node. Returns the placement of the whole mesh in ``crs``, spelled as
-    pyproj writes it (``EPSG:3006`` for ``epsg:3006``).
+    node. Returns the placement in ``crs``, spelled as pyproj writes it
+    (``EPSG:3006`` for ``epsg:3006``): ``bounds`` and ``bounds_wgs84`` cover
+    the vertices that faces use, and ``origin`` is the root translation the
+    writer chose.
     """
     import numpy as np
     from pyproj import CRS
@@ -755,7 +812,8 @@ def _write_glb_artifact(
             ("buildings", np.flatnonzero(~ground), {}),
         ]
     origin = _save_gltf_mesh(mesh, path, attributes, parts)
-    vertices = np.asarray(mesh.vertices, dtype=np.float64)
+    used = np.unique(np.asarray(mesh.faces))
+    vertices = np.asarray(mesh.vertices, dtype=np.float64)[used]
     low, high = vertices.min(axis=0), vertices.max(axis=0)
     return MeshPlacement(
         crs=CRS.from_user_input(crs).to_string(),

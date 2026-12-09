@@ -24,7 +24,7 @@ and fails when this page differs.
 | `built_up` | - | `Raster` | yes | `png`, `tif` | none | none |
 | `buses` | - | `VehicleCollection` | yes | `geojson` | none | none |
 | `calibration_grid` | - | `CalibrationGrid` | yes | `geojson` | geojson: crs_resolvable | none |
-| `city` | - | `City` | yes | `geojson` | none | none |
+| `city` | - | `City` | yes | `geojson`, `glb` | none | none |
 | `city_flat_mesh` | - | `Mesh` | yes | `geojson`, `glb` | geojson: flat_in_exported_frame | none |
 | `city_surface_mesh` | - | `Mesh` | yes | `geojson`, `glb` | geojson: flat_in_exported_frame | none |
 | `city_volume_mesh` | - | `VolumeMesh` | yes | none | none | geojson, png, tif: 3D-only product: no map-placed or RFC 7946 web form |
@@ -202,9 +202,10 @@ size and SHA-256 digest before use.
 ### GLB
 
 `terrain_surface_mesh` with `product="mesh"`, `city_surface_mesh`,
-`city_flat_mesh` and `buildings` offer it. Export needs a non-empty mesh, or a
-building with LOD1, LOD2 or LOD3 MultiSurface geometry, finite vertices and a
-projected CRS; otherwise it raises before anything is written.
+`city_flat_mesh`, `buildings` and `city` offer it. Export needs a non-empty
+mesh, or a building with LOD1, LOD2 or LOD3 MultiSurface geometry (for a
+City, a terrain mesh or such a building), finite vertices and a projected
+CRS; otherwise it raises before anything is written.
 
 1. The manifest entry has `format` `glb`, `media_type` `model/gltf-binary`,
    `data_kind` `mesh`, and `crs` and `bounds` null. `placement` holds `crs`,
@@ -221,8 +222,10 @@ projected CRS; otherwise it raises before anything is written.
    `terrain` then `buildings`, each have their own mesh relative to it.
    Vertices on wall bottoms are written in both, so a viewer with its own
    terrain can hide `terrain`. A vertex that no face uses is written in
-   neither part, while `placement` `origin` and `bounds` count every vertex,
-   so they can then extend beyond the split GLB's geometry.
+   neither part. `placement` `bounds` and `bounds_wgs84` cover the vertices
+   that faces use; `origin` is only the reference point of the positions. A
+   Mesh written as a single node keeps vertices that no face uses in the
+   file, so the file's own extent can exceed `placement.bounds`.
    A `buildings` GLB has one child node per building, in collection order,
    each with its own mesh relative to the root. Its `name` is the building id
    and its `extras`, which three.js copies to `userData`, hold `id` and the
@@ -235,6 +238,13 @@ projected CRS; otherwise it raises before anything is written.
    whose mesh has no triangles, is left out of the GLB and stays in the
    canonical model; the manifest's `warnings` then say how many of the
    buildings have no LOD1, LOD2 or LOD3 MultiSurface geometry to mesh.
+   A `city` GLB has up to two children of the root, named as in a split
+   mesh: `terrain`, the mesh of the first terrain whose mesh has triangles,
+   as one node whatever its markers, when there is one; then `buildings`,
+   which has no mesh and holds the building nodes exactly as a `buildings`
+   GLB has them, when at least one building is written. `placement` covers
+   both. A City has no Field colouring. Trees, other City children, other
+   terrains and terrain rasters are not written, and no warning names them.
 3. Load it with three.js `GLTFLoader`. GLBs in the same CRS line up when each
    is offset by one shared origin: subtract one file's root translation, or
    `placement.origin` mapped to `[x, z, -y]`. Use flat shading or

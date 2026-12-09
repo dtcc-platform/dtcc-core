@@ -15,6 +15,7 @@ from pyproj import Transformer
 import dtcc_core.datasets as datasets
 from dtcc_core.builder import building_from_footprint
 from dtcc_core.datasets import attach_dataset_context, load_model_package
+from dtcc_core.datasets.city_footprints import CityFootprintsDataset
 from dtcc_core.datasets.schema import (
     DatasetArtifact,
     DatasetManifest,
@@ -26,11 +27,13 @@ from dtcc_core.datasets.schema import (
 from dtcc_core.model import (
     Building,
     BuildingCollection,
+    City,
     Field,
     GeometryType,
     Mesh,
     MultiSurface,
     PointCloud,
+    Raster,
     SemanticRegion,
     Surface,
     VolumeMesh,
@@ -158,6 +161,15 @@ def _collection(*buildings, crs=None):
             lambda: _collection(_building("a", attributes={"area": np.nan})),
             r"attributes\['area'\] must be a finite JSON number",
         ),
+        (lambda: _city(terrain=None), "empty City"),
+        (
+            lambda: _city(_footprint_only("a"), terrain="raster"),
+            "empty City as a canonical GLB: it has no terrain mesh, and no building",
+        ),
+        (lambda: _city(_building("a"), crs=[]), "source CRS"),
+        (lambda: _city(terrain="mesh", crs=[]), "source CRS"),
+        (lambda: _city(srs="EPSG:4326"), "projected CRS in metres, not 'EPSG:4326'"),
+        (lambda: _city(terrain="non-finite"), "finite vertex"),
         (_without_crs, "source CRS"),
         (lambda: _mesh(srs="EPSG:4326"), "projected CRS in metres, not 'EPSG:4326'"),
         (lambda: _mesh(np.empty((0, 3)), np.empty((0, 3), int)), "empty Mesh"),
@@ -1548,3 +1560,360 @@ def test_glb_buildings_keep_an_unrelated_warning_that_ends_alike(tmp_path):
     package, _ = _export(collection, tmp_path / "pkg")
 
     assert package.manifest.warnings == [upstream, f"1 of 2{UNMESHED}"]
+
+
+# City
+
+# A tilted square under the three blocks of _buildings, wider than them in x
+# and y and lower in z, with markers of both signs.
+CITY_TERRAIN = np.array(
+    [
+        [319870.0, 6397870.0, 1.0],
+        [319950.0, 6397870.0, 2.0],
+        [319870.0, 6397970.0, 1.5],
+        [319950.0, 6397970.0, 2.0],
+    ]
+)
+CITY_BOUNDS = [319870.0, 6397870.0, 1.0, 319950.0, 6397970.0, 23.0]
+
+
+def _city(*buildings, terrain="mesh", crs=None, srs=""):
+    """A City of ``buildings`` with a terrain: "mesh" (CITY_TERRAIN),
+    "non-finite" (that mesh with an infinite vertex), "raster" (a raster
+    only) or None; ``srs`` is the City's own declaration."""
+    city = City(transform=Transform(srs=srs))
+    if terrain == "raster":
+        city.add_terrain(Raster(data=np.zeros((2, 2), dtype=np.float32)))
+    elif terrain is not None:
+        vertices = CITY_TERRAIN.copy()
+        if terrain == "non-finite":
+            vertices[3, 2] = np.inf
+        city.add_terrain(
+            Mesh(vertices=vertices, faces=FACES, markers=np.array([-2, 3]))
+        )
+    city.add_buildings(list(buildings))
+    _attach(city, datasets.city)
+    if crs is not None:
+        city.dataset_context.metadata.crs = crs
+    return city
+
+
+def _full_city():
+    return _city(*_buildings().buildings)
+
+
+def _read_tree(package, artifact):
+    """Return the parsed GLB and its root node."""
+    gltf = pygltflib.GLTF2.load(package.path / artifact.path)
+    return gltf, gltf.nodes[gltf.scenes[gltf.scene].nodes[0]]
+
+
+def _children(gltf, node):
+    return [gltf.nodes[index] for index in node.children]
+
+
+def test_glb_city_has_terrain_then_buildings_nodes(tmp_path):
+    city = _full_city()
+    package, artifact = _export(city, tmp_path / "pkg")
+
+    gltf, root = _read_tree(package, artifact)
+
+    assert gltf.scenes[gltf.scene].nodes == [0]
+    x, y, z = artifact.placement.origin
+    assert root.translation == [x, z, -y]
+    assert root.mesh is None
+    terrain, group = _children(gltf, root)
+    assert (terrain.name, group.name) == ("terrain", "buildings")
+    # One terrain node whatever its markers, written first, without extras.
+    assert terrain.mesh == 0 and not terrain.children and terrain.extras == {}
+    assert group.mesh is None and group.extras == {}
+    buildings = _children(gltf, group)
+    assert [node.name for node in buildings] == ["c", "a", "b"]
+    assert [node.mesh for node in buildings] == [1, 2, 3]
+    assert len(gltf.meshes) == 4
+    for node, building in zip(buildings, city.buildings, strict=True):
+        assert node.extras == {**building.attributes, "id": building.id}
+        assert node.translation is None and not node.children
+    for node in (terrain, group, *buildings):
+        assert node.translation is None
+    # Geometry only: no colours and no material.
+    for index in range(len(gltf.meshes)):
+        _, primitive, arrays = _read_glb(package, artifact, index)
+        assert set(arrays) == {"POSITION", "indices"}
+        assert primitive.material is None
+    assert gltf.materials == []
+    assert (artifact.format, artifact.data_kind, artifact.rendering) == (
+        "glb",
+        "mesh",
+        None,
+    )
+    assert artifact.placement.crs == "EPSG:3006"
+    assert package.manifest.warnings == []
+
+
+def test_glb_city_keeps_the_terrain_and_building_meshes(tmp_path):
+    city = _full_city()
+    package, artifact = _export(city, tmp_path / "pkg")
+
+    gltf, root = _read_tree(package, artifact)
+
+    terrain, group = _children(gltf, root)
+    _, _, arrays = _read_glb(package, artifact, terrain.mesh)
+    restored = _restored(root, arrays)
+    triangles = restored[arrays["indices"].reshape(-1, 3)]
+    assert triangles == pytest.approx(CITY_TERRAIN[FACES], abs=1e-3)
+    for node, building in zip(_children(gltf, group), city.buildings, strict=True):
+        _, _, arrays = _read_glb(package, artifact, node.mesh)
+        restored = _restored(root, arrays)
+        source = building.flatten_geometry(GeometryType.LOD1).mesh(
+            weld=True, snap=0.005
+        )
+        triangles = restored[arrays["indices"].reshape(-1, 3)]
+        assert triangles == pytest.approx(source.vertices[source.faces], abs=1e-3)
+
+
+def test_glb_city_placement_covers_terrain_and_buildings(tmp_path):
+    package, artifact = _export(_full_city(), tmp_path / "pkg")
+
+    gltf, root = _read_tree(package, artifact)
+
+    placement = artifact.placement
+    assert placement.bounds == CITY_BOUNDS
+    assert placement.origin == [319910.0, 6397920.0, 12.0]
+    restored = np.vstack(
+        [
+            _restored(root, _read_glb(package, artifact, index)[2])
+            for index in range(len(gltf.meshes))
+        ]
+    )
+    bounds = [*restored.min(axis=0), *restored.max(axis=0)]
+    assert bounds == pytest.approx(placement.bounds, abs=1e-3)
+
+
+@pytest.mark.parametrize(
+    "make, names, buildings, warnings",
+    [
+        (
+            lambda: _city(_footprint_only("a"), _footprint_only("b", 319920.0)),
+            ["terrain"],
+            None,
+            [f"2 of 2{UNMESHED}"],
+        ),
+        (lambda: _city(), ["terrain"], None, []),
+        (
+            lambda: _city(*_buildings().buildings, terrain=None),
+            ["buildings"],
+            ["c", "a", "b"],
+            [],
+        ),
+        (
+            lambda: _city(_building("a"), _footprint_only("b"), terrain="raster"),
+            ["buildings"],
+            ["a"],
+            [f"1 of 2{UNMESHED}"],
+        ),
+    ],
+    ids=["no-writable-building", "no-building", "no-terrain", "raster-terrain"],
+)
+def test_glb_city_writes_what_it_has(tmp_path, make, names, buildings, warnings):
+    city = make()
+    package, artifact = _export(city, tmp_path / "pkg")
+
+    gltf, root = _read_tree(package, artifact)
+
+    assert [node.name for node in _children(gltf, root)] == names
+    if buildings is not None:
+        [group] = _children(gltf, root)
+        assert [node.name for node in _children(gltf, group)] == buildings
+    assert package.manifest.warnings == warnings
+    restored = load_model_package(package.path)
+    assert [b.id for b in restored.buildings] == [b.id for b in city.buildings]
+
+
+def test_glb_city_takes_the_crs_its_geojson_resolves(tmp_path):
+    city = _city(_declared_3008(), crs=["EPSG:3006"])
+
+    _, artifact = _export(city, tmp_path / "pkg")
+
+    native = city.to_geojson()
+    assert artifact.placement.crs == native["crs"]["properties"]["name"] == "EPSG:3008"
+
+
+@pytest.mark.parametrize("declared", ["mesh", "object"])
+def test_glb_city_takes_the_crs_declared_on_its_terrain(tmp_path, declared):
+    city = _city(crs=["EPSG:3006"])
+    terrain = city.terrain.mesh if declared == "mesh" else city.terrain
+    terrain.transform.srs = "EPSG:3008"
+
+    _, artifact = _export(city, tmp_path / "pkg")
+
+    assert artifact.placement.crs == "EPSG:3008"
+
+
+def _terrain_3006(city):
+    city.terrain.mesh.transform.srs = "EPSG:3006"
+
+
+def _terrain_object_3006(city):
+    city.terrain.transform.srs = "EPSG:3006"
+
+
+def _root_3006(city):
+    city.transform.srs = "EPSG:3006"
+
+
+@pytest.mark.parametrize(
+    "declare, geojson_raises",
+    [(_terrain_3006, False), (_terrain_object_3006, False), (_root_3006, True)],
+    ids=["terrain-mesh", "terrain-object", "city"],
+)
+def test_glb_city_refuses_a_crs_conflict(tmp_path, declare, geojson_raises):
+    city = _city(_declared_3008())
+    declare(city)
+
+    if geojson_raises:
+        with pytest.raises(ValueError, match="Conflicting CRS declarations"):
+            city.to_geojson()
+    else:
+        city.to_geojson()
+    with pytest.raises(ValueError, match="Conflicting CRS declarations"):
+        _export(city, tmp_path / "pkg")
+    assert not any(tmp_path.iterdir())
+
+
+def test_glb_city_is_placed_with_its_root_transform_applied(tmp_path):
+    city = _full_city()
+    city.transform.affine[:3, 3] = [100.0, 50.0, 5.0]
+
+    package, artifact = _export(city, tmp_path / "pkg")
+
+    gltf, root = _read_tree(package, artifact)
+    offset = [100.0, 50.0, 5.0] * 2
+    assert artifact.placement.bounds == pytest.approx(
+        np.add(CITY_BOUNDS, offset).tolist()
+    )
+    # Each building sits on its GeoJSON footprint, which takes the same frame.
+    features = city.to_geojson(crs="EPSG:4326")["features"]
+    [group] = _children(gltf, root)[1:]
+    for feature, node in zip(features, _children(gltf, group), strict=True):
+        _, _, arrays = _read_glb(package, artifact, node.mesh)
+        corners = np.unique(_restored(root, arrays)[:, :2].round(3), axis=0)
+        lon, lat = TO_WGS84.transform(*corners.T)
+        ring = feature["geometry"]["coordinates"][0]
+        expected = sorted({tuple(position[:2]) for position in ring})
+        assert np.array(sorted(zip(lon, lat, strict=True))) == pytest.approx(
+            np.array(expected), abs=1e-9
+        )
+
+
+@pytest.mark.parametrize("name", ["pkg", "pkg.dtccpkg"])
+def test_glb_city_package_reloads_and_reexports(tmp_path, name):
+    city = _city(_building("a", attributes=MIXED), _footprint_only("b"))
+    first_package, first = _export(city, tmp_path / f"first-{name}")
+
+    restored = load_model_package(tmp_path / f"first-{name}")
+    second_package, second = _export(restored, tmp_path / f"second-{name}")
+
+    assert type(restored) is City
+    assert [building.id for building in restored.buildings] == ["a", "b"]
+    assert second.placement == first.placement
+    assert second.sha256 == first.sha256
+    assert first_package.manifest.warnings == [f"1 of 2{UNMESHED}"]
+    assert second_package.manifest.warnings == first_package.manifest.warnings
+
+
+@pytest.mark.parametrize("kind", ["City", "BuildingCollection"])
+def test_glb_city_and_buildings_have_no_field_colouring(tmp_path, kind):
+    model = _full_city() if kind == "City" else _buildings()
+    if kind == "City":
+        model.terrain.mesh.fields.append(
+            Field(name="depth", values=np.arange(4.0), association="vertex")
+        )
+
+    package, artifact = _export(model, tmp_path / "pkg")
+
+    assert artifact.rendering is None
+    with pytest.raises(ValueError, match=f"a GLB of a {kind} has no Field colouring"):
+        _export(model, tmp_path / "coloured", field="depth")
+
+
+def test_glb_city_footprints_realization_is_refused(tmp_path, monkeypatch):
+    # The Dataset's footprints, here with LOD1 too, are cleaned to LOD0 only.
+    raw = City()
+    raw.add_buildings([_building("a"), _building("b", 319930.0)])
+    monkeypatch.setattr(
+        "dtcc_core.datasets.city_footprints.prepare_footprint_city_from_bounds",
+        lambda *args, **kwargs: raw,
+    )
+    city = CityFootprintsDataset()(bounds=(319870.0, 6397870.0, 319950.0, 6397970.0))
+    assert len(city.buildings) == 2 and not city.has_terrain()
+
+    with pytest.raises(ValueError, match="empty City"):
+        _export(city, tmp_path / "pkg")
+    assert not any(tmp_path.iterdir())
+
+
+def test_glb_city_without_its_removed_terrain_has_buildings_only(tmp_path):
+    city = _full_city()
+    city.remove_terrain()
+
+    package, artifact = _export(city, tmp_path / "pkg")
+    gltf, root = _read_tree(package, artifact)
+    assert [node.name for node in _children(gltf, root)] == ["buildings"]
+
+
+def test_glb_city_takes_the_first_terrain_with_a_mesh(tmp_path):
+    city = _city(*_buildings().buildings, terrain="raster")
+    city.add_terrain(Mesh(vertices=CITY_TERRAIN, faces=FACES))
+
+    package, artifact = _export(city, tmp_path / "pkg")
+
+    gltf, root = _read_tree(package, artifact)
+    terrain, _ = _children(gltf, root)
+    assert terrain.name == "terrain"
+    _, _, arrays = _read_glb(package, artifact, terrain.mesh)
+    triangles = _restored(root, arrays)[arrays["indices"].reshape(-1, 3)]
+    assert triangles == pytest.approx(CITY_TERRAIN[FACES], abs=1e-3)
+    assert artifact.placement.bounds == CITY_BOUNDS
+
+
+UNUSED = np.array([[320500.0, 6398500.0, 100.0]])
+
+
+def _with_unused_city(unused):
+    city = _full_city()
+    if unused:
+        mesh = city.terrain.mesh
+        mesh.vertices = np.vstack([mesh.vertices, UNUSED])
+    return city
+
+
+def _with_unused_mesh(unused, vertices=VERTICES, faces=FACES, markers=None):
+    mesh = _mesh(np.vstack([vertices, UNUSED]) if unused else vertices, faces)
+    if markers is not None:
+        mesh.markers = markers
+    return mesh
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        _with_unused_city,
+        lambda unused: _with_unused_mesh(
+            unused, SPLIT_VERTICES, SPLIT_FACES, SPLIT_MARKERS
+        ),
+        _with_unused_mesh,
+    ],
+    ids=["city-terrain", "split-mesh", "plain-mesh"],
+)
+def test_glb_placement_bounds_leave_out_unused_vertices(tmp_path, make):
+    _, plain = _export(make(False), tmp_path / "plain")
+    package, artifact = _export(make(True), tmp_path / "unused")
+
+    placement = artifact.placement
+    assert placement.bounds == plain.placement.bounds
+    assert placement.bounds_wgs84 == plain.placement.bounds_wgs84
+    # The origin stays the root translation the writer chose.
+    gltf, root = _read_tree(package, artifact)
+    x, y, z = placement.origin
+    assert root.translation == [x, z, -y]

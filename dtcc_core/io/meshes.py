@@ -564,6 +564,27 @@ class _GLTF2(pygltflib.GLTF2):
         return json.dumps(data, **kwargs)
 
 
+def _add_gltf_parts(model, faces, pieces, parts):
+    """Append one node per part of ``parts`` to ``model``; return their indices.
+
+    A part with face indices (an array) gets the next mesh index, and its
+    faces, re-indexed, and the vertices they use are appended to ``pieces``.
+    A group (a list of parts) gets no mesh; its parts become its children.
+    """
+    indices = []
+    for name, part, extras in parts:
+        node = pygltflib.Node(name=name, extras=extras)
+        indices.append(len(model.nodes))
+        model.nodes.append(node)
+        if isinstance(part, list):
+            node.children = _add_gltf_parts(model, faces, pieces, part)
+        else:
+            node.mesh = len(pieces)
+            used, inverse = np.unique(faces[part], return_inverse=True)
+            pieces.append((inverse.reshape(-1, 3), used))
+    return indices
+
+
 def _save_gltf_mesh(mesh, path, attributes=None, parts=None):
     """Save a triangle mesh as glTF 2.0 (.gltf with a .bin file, or .glb).
 
@@ -587,8 +608,11 @@ def _save_gltf_mesh(mesh, path, attributes=None, parts=None):
     node then keeps the translation and has no mesh, and each part becomes a
     child node, in order, named ``name``, with ``extras`` (a JSON-compatible
     dict, written as given; empty for none) and its own mesh of those faces.
-    A part holds only the vertices its faces use, re-indexed, with the
-    attributes sliced to them, so a vertex shared by two parts is written in
+    Face indices are an array. A part whose second item is a Python list is
+    a group instead: the list holds parts, and the group becomes a node with
+    no mesh whose children are those parts, in order. A part holds
+    only the vertices its faces use, re-indexed, with the attributes sliced
+    to them, so a vertex shared by two parts is written in
     both. All parts are relative to the same translation and share the one
     material.
     """
@@ -613,16 +637,9 @@ def _save_gltf_mesh(mesh, path, attributes=None, parts=None):
         model.nodes.append(pygltflib.Node(mesh=0, translation=origin.tolist()))
         pieces = [(faces, slice(None))]
     else:
-        model.nodes.append(
-            pygltflib.Node(
-                translation=origin.tolist(), children=list(range(1, len(parts) + 1))
-            )
-        )
+        model.nodes.append(pygltflib.Node(translation=origin.tolist()))
         pieces = []
-        for index, (name, part, extras) in enumerate(parts):
-            model.nodes.append(pygltflib.Node(name=name, mesh=index, extras=extras))
-            used, inverse = np.unique(faces[part], return_inverse=True)
-            pieces.append((inverse.reshape(-1, 3), used))
+        model.nodes[0].children = _add_gltf_parts(model, faces, pieces, parts)
     if "COLOR_0" in extra:
         masked = (extra["COLOR_0"][:, 3] < 255).any()
         model.materials.append(

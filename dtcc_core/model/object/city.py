@@ -38,6 +38,7 @@ class City(
     """Represents a city, the top-level container class for city models."""
 
     web_geojson = True
+    web_glb = True
 
     @property
     def buildings(self) -> list[Building]:
@@ -46,11 +47,9 @@ class City(
 
     @property
     def terrain(self):
-        """Return terrain in city."""
-        if Terrain in self.children:
-            return self.children[Terrain][0]
-        else:
-            return Terrain()
+        """Return the first terrain in city, or an empty Terrain without one."""
+        terrains = self.children.get(Terrain)
+        return terrains[0] if terrains else Terrain()
 
     @property
     def trees(self):
@@ -66,7 +65,7 @@ class City(
         bool
             ``True`` if a terrain object is present, otherwise ``False``.
         """
-        return Terrain in self.children
+        return bool(self.children.get(Terrain))
 
     @property
     def num_buildings(self):
