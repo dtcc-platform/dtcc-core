@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import zipfile
 
 import matplotlib
 import numpy as np
 import pygltflib
 import pytest
+from affine import Affine
 from pyproj import Transformer
 
 import dtcc_core.datasets as datasets
@@ -220,6 +222,47 @@ def test_glb_is_refused_before_writing(tmp_path, make, message, name):
 
     with pytest.raises(ValueError, match=message):
         model.export(tmp_path / name, canonical=True, format="glb")
+    assert not any(tmp_path.iterdir())
+
+
+# Each model type that admits glb, declaring ``srs``.
+GLB_MODELS = {
+    "Mesh": lambda srs: _mesh(srs=srs),
+    "BuildingCollection": lambda srs: _changed(
+        lambda building: setattr(building.transform, "srs", srs)
+    ),
+    "City": lambda srs: _city(srs=srs),
+    "PointCloud": lambda srs: _cloud(srs=srs),
+    "StreamlineCollection": lambda srs: _streamlines(_line(LINE_A), crs=srs),
+}
+
+
+@pytest.mark.parametrize("kind", GLB_MODELS)
+@pytest.mark.parametrize(
+    "srs, accepted",
+    [
+        ("EPSG:3006", True),
+        # RD New with NAP height: compound, projected horizontally.
+        ("EPSG:7415", True),
+        ("EPSG:4326", False),
+        # Geocentric.
+        ("EPSG:4978", False),
+        # US survey feet.
+        ("EPSG:2263", False),
+        # Metres horizontally, US survey feet vertically.
+        ("EPSG:32633+6360", False),
+    ],
+)
+def test_glb_requires_a_projected_crs_in_metres(tmp_path, kind, srs, accepted):
+    model = GLB_MODELS[kind](srs)
+
+    if accepted:
+        _, artifact = _export(model, tmp_path / "pkg")
+        assert artifact.placement.crs == srs
+        return
+    message = f"requires a projected CRS in metres, not '{srs}'"
+    with pytest.raises(ValueError, match=re.escape(message)):
+        _export(model, tmp_path / "pkg")
     assert not any(tmp_path.iterdir())
 
 
@@ -1812,6 +1855,29 @@ def test_glb_city_refuses_a_crs_conflict(tmp_path, declare, geojson_raises):
     assert not any(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize("meshed", [(), ("x",)], ids=["footprint-only", "with-lod1"])
+@pytest.mark.parametrize(
+    "declare, geojson_raises",
+    [(_terrain_3006, False), (_root_3006, True)],
+    ids=["terrain-mesh", "city"],
+)
+def test_glb_city_refuses_a_crs_conflict_with_a_footprint_left_out(
+    tmp_path, declare, geojson_raises, meshed
+):
+    # "x" declares nothing; the footprint left out declares EPSG:3008.
+    city = _city(_footprint_3008(), *(_building(id, 319930.0) for id in meshed))
+    declare(city)
+
+    if geojson_raises:
+        with pytest.raises(ValueError, match="Conflicting CRS declarations"):
+            city.to_geojson()
+    else:
+        city.to_geojson()
+    with pytest.raises(ValueError, match="Conflicting CRS declarations"):
+        _export(city, tmp_path / "pkg")
+    assert not any(tmp_path.iterdir())
+
+
 def test_glb_city_is_placed_with_its_root_transform_applied(tmp_path):
     city = _full_city()
     city.transform.affine[:3, 3] = [100.0, 50.0, 5.0]
@@ -2601,3 +2667,59 @@ def test_glb_streamline_package_reloads_and_reexports(tmp_path, name):
     assert second.placement == first.placement
     assert second.sha256 == first.sha256
     assert second_package.manifest.warnings == first_package.manifest.warnings
+
+
+# Warnings across exports
+
+
+@pytest.mark.parametrize(
+    "make, count",
+    [
+        (
+            lambda: _collection(
+                _building("a"), _building("c", 319930.0), _footprint_only("b")
+            ),
+            f"1 of 3{UNMESHED}",
+        ),
+        (lambda: _speed_lines(), f"1 of 3{SHORT_LINES}"),
+    ],
+    ids=["buildings", "streamlines"],
+)
+@pytest.mark.parametrize("fmt", [None, "geojson", "glb"])
+def test_glb_count_is_left_out_of_later_exports(tmp_path, make, count, fmt):
+    upstream = [f"upstream: 2{UNMESHED}", f"upstream: 2{SHORT_LINES}"]
+    model = make()
+    model.dataset_context.warnings = list(upstream)
+    _export(model, tmp_path / "glb")
+    restored = load_model_package(tmp_path / "glb")
+    assert restored.dataset_context.warnings == [*upstream, count]
+    # A count of the other kind, as a GLB of another model would leave.
+    stale = f"5 of 6{SHORT_LINES if UNMESHED in count else UNMESHED}"
+    restored.dataset_context.warnings.append(stale)
+    before = list(restored.dataset_context.warnings)
+
+    package = restored.export(tmp_path / "again", canonical=True, format=fmt)
+
+    assert package.manifest.warnings == [*upstream, *([count] if fmt == "glb" else [])]
+    assert restored.dataset_context.warnings == before
+
+
+@pytest.mark.parametrize("fmt", ["png", "tif"])
+def test_raster_exports_leave_out_glb_counts(tmp_path, fmt):
+    upstream = f"upstream: 2{UNMESHED}"
+    raster = _attach(
+        Raster(
+            data=np.arange(4.0, dtype=np.float32).reshape(2, 2),
+            georef=Affine.translation(319880.0, 6397900.0) * Affine.scale(10.0, -10.0),
+            crs="EPSG:3006",
+        )
+    )
+    raster.dataset_context.warnings = [
+        upstream,
+        f"1 of 3{UNMESHED}",
+        f"1 of 3{SHORT_LINES}",
+    ]
+
+    package = raster.export(tmp_path / "pkg", canonical=True, format=fmt)
+
+    assert package.manifest.warnings == [upstream]

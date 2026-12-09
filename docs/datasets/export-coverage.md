@@ -209,8 +209,10 @@ size and SHA-256 digest before use.
 `city_flat_mesh`, `buildings`, `city`, `point_cloud` and `smoke` with
 `product="streamlines"` offer it. Besides the point cap and the Field errors
 below, export raises before anything is written when there is nothing to draw,
-a vertex is not finite, there is no projected CRS, or the streamlines drawn
-are not all 3-D with the same Fields.
+a vertex is not finite, the streamlines drawn are not all 3-D with the same
+Fields, or the CRS is not projected in metres. A compound CRS, such as
+EPSG:7415, counts by its projected horizontal part, and its vertical axis must
+be in metres too.
 
 The manifest entry has `format` `glb`, `media_type` `model/gltf-binary`,
 `data_kind` `mesh`, and `crs` and `bounds` null. `placement` holds `crs`, as
@@ -280,6 +282,10 @@ Streamlines have uint32 index pairs `(i, i + 1)` joining consecutive vertices
 of one line, never two lines. `GLTFLoader` makes a `LineSegments`, which WebGL
 draws one pixel wide. A streamline with fewer than two vertices is left out,
 and the manifest's `warnings` count those streamlines.
+
+A count of buildings or streamlines left out describes its own GLB. Loading
+the package restores it into the model's Dataset Context, but every canonical
+export, in any format, leaves it out of the new manifest; a GLB writes its own.
 
 A Mesh or streamlines with Fields carry one: the one `field=` names, else the
 only one, else the product's glb `field` default (`speed` for streamlines);

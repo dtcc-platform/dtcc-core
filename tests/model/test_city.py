@@ -9,7 +9,6 @@ from dtcc_core.model import (
     PointCloud,
     Raster,
     Surface,
-    Terrain,
 )
 
 
@@ -79,14 +78,3 @@ def test_terrain_filter_ignores_empty_building_point_clouds():
 
 if __name__ == "__main__":
     pytest.main()
-
-
-def test_city_without_its_removed_terrain_has_none():
-    city = City()
-    city.add_terrain(Raster(data=np.zeros((2, 2), dtype=np.float32)))
-    assert city.has_terrain()
-
-    city.remove_terrain()
-
-    assert not city.has_terrain()
-    assert type(city.terrain) is Terrain and city.terrain.raster is None

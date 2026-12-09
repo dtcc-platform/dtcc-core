@@ -14,6 +14,7 @@ import zipfile
 from dataclasses import dataclass, replace
 from inspect import signature
 from pathlib import Path
+from typing import NamedTuple
 
 from dtcc_core.datasets.dataset import DatasetDescriptor
 from dtcc_core.datasets.schema import (
@@ -174,8 +175,9 @@ def export_model_package(
 
     Canonical format="glb" writes a placed GLB of a Mesh, a
     BuildingCollection, a City, a PointCloud or a StreamlineCollection, the
-    types that admit it, in a projected CRS. Positions are float32 relative
-    to the placement origin recorded in the manifest. A Mesh with both
+    types that admit it, in a projected CRS in metres (a compound CRS by its
+    horizontal part, with a vertical axis in metres). Positions are float32
+    relative to the placement origin recorded in the manifest. A Mesh with both
     negative (ground) and non-negative face markers is split into
     ``terrain`` and ``buildings`` child nodes of the root. A
     BuildingCollection gives one child node per building with LOD1, LOD2 or
@@ -187,11 +189,13 @@ def export_model_package(
     primitive, with its classification and intensity as raw attributes and
     colours from its classes. A StreamlineCollection gives one LINES
     primitive of its lines of two or more vertices; the manifest warnings
-    count the others. On a Mesh or StreamlineCollection with Fields, field
-    (else the only Field, else the glb ``field`` default of the Dataset's
-    export entry) selects the Field written as a raw vertex attribute and
-    as colours, which colormap, value_range and unit control as for PNG;
-    band does not apply. Legacy packages refuse glb.
+    count the others. A count describes its own GLB: every canonical export
+    leaves out the counts its model's context carries. On a Mesh or
+    StreamlineCollection with Fields, field (else the only Field, else the
+    glb ``field`` default of the Dataset's export entry) selects the Field
+    written as a raw vertex attribute and as colours, which colormap,
+    value_range and unit control as for PNG; band does not apply. Legacy
+    packages refuse glb.
     """
     options = dict(
         field=field, band=band, colormap=colormap, value_range=value_range, unit=unit
@@ -300,7 +304,7 @@ def _write_directory_package(
     package_format: str,
     canonical_data: bytes | None = None,
     raster_artifact: tuple | None = None,
-    mesh_artifact: tuple | None = None,
+    mesh_artifact: _GlbArtifact | None = None,
     tiles: list | None = None,
     print_tiles: bool = False,
 ) -> DatasetPackage:
@@ -337,8 +341,13 @@ def _write_directory_package(
                 )
             )
         elif mesh_artifact is not None:
-            mesh, crs, attributes, _, parts, _ = mesh_artifact
-            placement = _write_glb_artifact(artifact_path, mesh, crs, attributes, parts)
+            placement = _write_glb_artifact(
+                artifact_path,
+                mesh_artifact.mesh,
+                mesh_artifact.crs,
+                mesh_artifact.attributes,
+                mesh_artifact.parts,
+            )
         else:
             _write_artifact(obj, artifact_path, artifact_format, crs=_crs_value(obj))
 
@@ -361,26 +370,20 @@ def _write_directory_package(
     )
     manifest = context.manifest(artifacts=list(artifacts))
     if canonical_data is not None:
-        from ..model import StreamlineCollection
         from ..model.exchange import VERSION
 
         manifest.schema_version = CANONICAL_MANIFEST_VERSION
         manifest.health = context.health
-        manifest.warnings = list(context.warnings)
-        if mesh_artifact is not None and (
-            mesh_artifact[4] is not None or isinstance(obj, StreamlineCollection)
-        ):
-            # A restored context can carry the count of an earlier export.
-            suffix = (
-                _SHORT_STREAMLINES
-                if isinstance(obj, StreamlineCollection)
-                else _UNMESHED_BUILDINGS
-            )
-            manifest.warnings = [
-                text
-                for text in manifest.warnings
-                if not re.fullmatch(r"\d+ of \d+" + re.escape(suffix), text)
-            ] + mesh_artifact[5]
+        # A restored context can carry the counts of an earlier GLB; only this
+        # export's own GLB counts are written.
+        counts = "|".join(map(re.escape, (_UNMESHED_BUILDINGS, _SHORT_STREAMLINES)))
+        manifest.warnings = [
+            text
+            for text in context.warnings
+            if not re.fullmatch(rf"\d+ of \d+(?:{counts})", text)
+        ]
+        if mesh_artifact is not None:
+            manifest.warnings += mesh_artifact.warnings
         for artifact in artifacts:
             if artifact.path == CANONICAL_ARTIFACT:
                 artifact.role = "canonical_model"
@@ -409,7 +412,7 @@ def _write_directory_package(
                 if raster_artifact is not None:
                     artifact.rendering = raster_artifact[1]
                 if mesh_artifact is not None:
-                    artifact.rendering = mesh_artifact[3]
+                    artifact.rendering = mesh_artifact.rendering
     manifest_path = package_dir / "manifest.json"
     manifest_path.write_text(
         manifest.model_dump_json(indent=2) + "\n", encoding="utf-8"
@@ -473,15 +476,26 @@ def _write_raster_artifact(path: Path, fmt: str, raster, rendering: RasterRender
     )
 
 
+class _GlbArtifact(NamedTuple):
+    """What ``_prepare_glb_artifact`` returns, for ``_write_glb_artifact``
+    and the manifest."""
+
+    mesh: object
+    crs: str
+    attributes: dict
+    rendering: MeshRendering | None
+    parts: list | None
+    warnings: list[str]
+
+
 def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
     """Return the mesh, CRS, extra vertex attributes, rendering, parts and
     manifest warnings of a GLB.
 
     The mesh is in its exported frame. A BuildingCollection is merged into one
     mesh with one part per building, from ``_glb_building_parts``, and is
-    geometry only; the buildings it leaves out are counted in one warning,
-    which replaces an earlier count in the model's context. A City is merged
-    the same way, with its terrain mesh, into the parts of
+    geometry only; the buildings it leaves out are counted in one warning.
+    A City is merged the same way, with its terrain mesh, into the parts of
     ``_glb_city_parts``, and is geometry only. A Mesh has no parts here.
     A PointCloud of at most ``_GLB_POINT_CAP`` points takes the attributes
     of ``_glb_point_attributes`` and has no rendering; a larger one raises
@@ -489,36 +503,20 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
     of ``_glb_lines``, and its lines left out are counted in one warning, as
     buildings are; its Fields are written as a Mesh's vertex Fields are.
     Without Fields the GLB of a Mesh or StreamlineCollection is geometry
-    only, with no attributes and no rendering. Otherwise one Field, selected
-    by ``field`` as for PNG, is written as a raw float32 attribute
-    ``_<NAME>`` and as ``COLOR_0``, mapped through ``colormap`` over
-    ``value_range`` (as for PNG) with sRGB converted to linear. Without
-    ``field`` the only Field is taken by its full name; with several Fields,
-    the glb ``field`` default of the Dataset's export entry, if it names one.
-    ``unit`` defaults to the Field's unit, then to the Dataset's
-    ``value_units`` view hint, else null. A face Field unwelds the mesh: each
-    triangle gets its own three vertices carrying its value, and keeps its
-    marker. A whole 2- or 3-component Field is coloured by its magnitude;
-    three components are stored in glTF's y-up node frame, as POSITION is,
-    and two stay ``(east, north)`` in the model frame. Non-finite values are
-    written as 0.0 with ``COLOR_0`` alpha 0; a vector with any non-finite
-    component is written as 0.0 in every component, and a line segment that
-    touches it is not written. An empty mesh, collection or City, a
+    only, with no attributes and no rendering. Otherwise one Field is
+    written as ``_glb_field_attributes`` selects and writes it. The CRS must
+    be projected, alone or as the horizontal part of a compound CRS, with
+    every axis it declares in metres. An empty mesh, collection or City, a
     StreamlineCollection without a line of two or more vertices, or without
-    a segment between two finite values of the Field, non-finite vertices, a
-    model without a projected CRS and an option that does not apply raise
-    before anything is written.
+    a segment between two finite values of the Field, non-finite vertices,
+    any other CRS and an option that does not apply raise before anything
+    is written.
     """
-    import re
-
-    import matplotlib
     import numpy as np
     from pyproj import CRS
 
     from ..io.geojson import exported_coordinates, resolve_source_crs
-    from ..io.meshes import _Z_UP_TO_Y_UP, _gltf_geometry
     from ..model import BuildingCollection, City, Mesh, PointCloud, StreamlineCollection
-    from ..model.geometry.field_slice import _field_labels, _field_rows
 
     if band is not None:
         raise ValueError('band applies to format="png", not "glb"')
@@ -537,7 +535,8 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
             count = len(model.buildings)
             notes = [f"{count - len(parts)} of {count}{_UNMESHED_BUILDINGS}"]
     if isinstance(model, City):
-        mesh, parts = _glb_city_parts(model, mesh, parts, sources)
+        mesh, parts, terrain_sources = _glb_city_parts(model, mesh, parts)
+        sources += terrain_sources
     if lines:
         # Every line declares its CRS, written or not, as for GeoJSON.
         sources = model.lines
@@ -562,7 +561,11 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
     if not np.isfinite(coordinates).all():
         raise ValueError("Canonical GLB export requires finite vertex coordinates")
     crs = resolve_source_crs(model, sources)
-    if CRS.from_user_input(crs).is_geographic:
+    parsed = CRS.from_user_input(crs)
+    # glTF is in metres on every axis; a compound CRS lists its vertical axis.
+    if not parsed.is_projected or any(
+        axis.unit_conversion_factor != 1.0 for axis in parsed.axis_info
+    ):
         raise ValueError(
             f"Canonical GLB export requires a projected CRS in metres, not {crs!r}"
         )
@@ -583,8 +586,45 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
                 f"StreamlineCollection with Fields; {reason}"
             )
         attributes = _glb_point_attributes(model) if points else {}
-        return mesh, crs, attributes, None, parts, notes
+        return _GlbArtifact(mesh, crs, attributes, None, parts, notes)
+    mesh, attributes, rendering = _glb_field_attributes(
+        obj, mesh, fields, len(coordinates), field, colormap, value_range, unit
+    )
+    return _GlbArtifact(mesh, crs, attributes, rendering, None, notes)
 
+
+def _glb_field_attributes(
+    obj, mesh, fields, vertex_count, field, colormap, value_range, unit
+):
+    """Return the mesh, extra vertex attributes and rendering of one Field.
+
+    ``mesh`` is the Mesh or StreamlineCollection that ``_prepare_glb_artifact``
+    writes for ``obj``, ``fields`` its Fields and ``vertex_count`` its number
+    of vertices. One Field, selected by ``field`` as for PNG, is written as a
+    raw float32 attribute ``_<NAME>`` and as ``COLOR_0``, mapped through
+    ``colormap`` over ``value_range`` (as for PNG) with sRGB converted to
+    linear. Without ``field`` the only Field is taken by its full name; with
+    several Fields, the glb ``field`` default of the Dataset's export entry,
+    if it names one. ``unit`` defaults to the Field's unit, then to the
+    Dataset's ``value_units`` view hint, else null. A face Field unwelds the
+    mesh: each triangle gets its own three vertices carrying its value, and
+    keeps its marker. A whole 2- or 3-component Field is coloured by its
+    magnitude; three components are stored in glTF's y-up node frame, as
+    POSITION is, and two stay ``(east, north)`` in the model frame.
+    Non-finite values are written as 0.0 with ``COLOR_0`` alpha 0; a vector
+    with any non-finite component is written as 0.0 in every component, and
+    a line segment that touches it is not written. A selection or Field that
+    cannot be written raises.
+    """
+    import matplotlib
+    import numpy as np
+
+    from ..io.meshes import _Z_UP_TO_Y_UP, _gltf_geometry
+    from ..model import Mesh, StreamlineCollection
+    from ..model.geometry.field_slice import _field_labels, _field_rows
+
+    kind = type(obj).__name__
+    lines = isinstance(mesh, StreamlineCollection)
     names = [item.name for item in fields]
     if field is None and len(names) > 1:
         field = _glb_field_default(obj, names)
@@ -603,7 +643,7 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
     if name not in names:
         raise ValueError(f"{kind} has no field named {name!r}.")
     item = fields[names.index(name)]
-    counts = {"vertex": len(coordinates)}
+    counts = {"vertex": vertex_count}
     if not lines:
         counts["face"] = len(mesh.faces)
     if item.association not in counts:
@@ -677,7 +717,7 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
             markers=mesh.markers,
         )
         raw, colours = np.repeat(raw, 3, axis=0), np.repeat(colours, 3, axis=0)
-    return mesh, crs, {attribute: raw, "COLOR_0": colours}, rendering, None, notes
+    return mesh, {attribute: raw, "COLOR_0": colours}, rendering
 
 
 def _linear_rgb(srgb):
@@ -820,23 +860,24 @@ def _glb_building_parts(buildings):
         for node in nodes:
             declared = node.get_geometry(lod)
             sources += [node, declared, *getattr(declared, "surfaces", [])]
+    sources = [source for source in sources if source is not None]
     if not parts:
-        return Mesh(), [], []
+        return Mesh(), [], sources
     mesh = Mesh(vertices=np.vstack(vertices), faces=np.vstack(faces))
-    return mesh, parts, [source for source in sources if source is not None]
+    return mesh, parts, sources
 
 
-def _glb_city_parts(city, buildings, parts, sources):
-    """Return the merged mesh and GLB parts of ``city``.
+def _glb_city_parts(city, buildings, parts):
+    """Return the merged mesh, GLB parts and terrain CRS sources of ``city``.
 
-    ``buildings``, ``parts`` and ``sources`` are what ``_glb_building_parts``
-    returns for the city's buildings. The terrain mesh is the mesh of the
-    first terrain whose mesh has faces. The parts are ``terrain``, all its
-    faces, when there is one, then ``buildings``, a group of the building
-    parts, when there is one. The merged mesh holds the terrain mesh first,
-    then the buildings. That terrain object and its mesh are added to
-    ``sources``. Trees, any other children, other terrains and terrain
-    rasters are not written.
+    ``buildings`` and ``parts`` are what ``_glb_building_parts`` returns for
+    the city's buildings. The terrain mesh is the mesh of the first terrain
+    whose mesh has faces. The parts are ``terrain``, all its faces, when
+    there is one, then ``buildings``, a group of the building parts, when
+    there is one. The merged mesh holds the terrain mesh first, then the
+    buildings. The CRS sources, for ``resolve_source_crs`` after those of
+    the buildings, are that terrain object and its mesh. Trees, any other
+    children, other terrains and terrain rasters are not written.
     """
     import numpy as np
 
@@ -847,9 +888,9 @@ def _glb_city_parts(city, buildings, parts, sources):
         for node in city.children.get(Terrain, [])
         if node.mesh is not None and len(node.mesh.faces) > 0
     ]
-    terrain = Mesh()
+    terrain, sources = Mesh(), []
     if written:
-        sources += written[0]
+        sources = list(written[0])
         terrain = written[0][1]
     vertex_count, face_count = len(terrain.vertices), len(terrain.faces)
     groups = [("terrain", np.arange(face_count), {})] if face_count else []
@@ -857,7 +898,7 @@ def _glb_city_parts(city, buildings, parts, sources):
         shifted = [(name, faces + face_count, extras) for name, faces, extras in parts]
         groups.append(("buildings", shifted, {}))
     if not groups:
-        return Mesh(), []
+        return Mesh(), [], sources
     vertices = [np.asarray(m.vertices, dtype=np.float64) for m in (terrain, buildings)]
     # int64 throughout: uint64 terrain faces and int64 ones would stack as float.
     faces = [np.asarray(m.faces, dtype=np.int64) for m in (terrain, buildings)]
@@ -866,7 +907,7 @@ def _glb_city_parts(city, buildings, parts, sources):
         vertices=np.vstack([v.reshape(-1, 3) for v in vertices]),
         faces=np.vstack([f.reshape(-1, 3) for f in faces]),
     )
-    return mesh, groups
+    return mesh, groups, sources
 
 
 def _glb_lines(collection):

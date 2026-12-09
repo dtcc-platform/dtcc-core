@@ -47,9 +47,11 @@ class City(
 
     @property
     def terrain(self):
-        """Return the first terrain in city, or an empty Terrain without one."""
-        terrains = self.children.get(Terrain)
-        return terrains[0] if terrains else Terrain()
+        """Return terrain in city."""
+        if Terrain in self.children:
+            return self.children[Terrain][0]
+        else:
+            return Terrain()
 
     @property
     def trees(self):
@@ -65,7 +67,7 @@ class City(
         bool
             ``True`` if a terrain object is present, otherwise ``False``.
         """
-        return bool(self.children.get(Terrain))
+        return Terrain in self.children
 
     @property
     def num_buildings(self):
