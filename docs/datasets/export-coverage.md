@@ -214,7 +214,14 @@ projected CRS; otherwise it raises before anything is written.
    `(x, y, z) = (east - Ox, up - Oz, -(north - Oy))` for origin `O`. One node
    carries the mesh; its `translation` is the origin in that y-up frame, and
    POSITION is float32 relative to it. Indices are uint32 triangles; there are
-   no normals.
+   no normals. A mesh with both ground faces (negative markers) and other
+   faces, as `city_surface_mesh` and `city_flat_mesh` have, is split: the
+   root node keeps the translation and has no mesh, and its two children,
+   `terrain` then `buildings`, each have their own mesh relative to it.
+   Vertices on wall bottoms are written in both, so a viewer with its own
+   terrain can hide `terrain`. A vertex that no face uses is written in
+   neither part, while `placement` `origin` and `bounds` count every vertex,
+   so they can then extend beyond the split GLB's geometry.
 3. Load it with three.js `GLTFLoader`. GLBs in the same CRS line up when each
    is offset by one shared origin: subtract one file's root translation, or
    `placement.origin` mapped to `[x, z, -y]`. Use flat shading or

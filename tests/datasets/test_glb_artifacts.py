@@ -307,11 +307,11 @@ def _velocity(association="vertex", count=4):
     )
 
 
-def _read_glb(package, artifact):
-    """Return the parsed GLB, its primitive and its attributes as arrays."""
+def _read_glb(package, artifact, mesh=0):
+    """Return the parsed GLB, the primitive of ``mesh`` and its attributes as arrays."""
     gltf = pygltflib.GLTF2.load(package.path / artifact.path)
     blob = gltf.binary_blob()
-    [primitive] = gltf.meshes[0].primitives
+    [primitive] = gltf.meshes[mesh].primitives
     types = {
         pygltflib.FLOAT: np.float32,
         pygltflib.UNSIGNED_BYTE: np.uint8,
@@ -884,3 +884,253 @@ def test_glb_buffer_views_are_four_byte_aligned(tmp_path, fields):
     assert len(gltf.bufferViews) == 2 + 2 * bool(fields)
     for view in gltf.bufferViews:
         assert view.byteOffset % 4 == 0 and view.byteLength % 4 == 0
+
+
+@pytest.mark.parametrize("association, count", [("vertex", 6), ("face", 4)])
+def test_glb_split_buffer_views_are_four_byte_aligned(tmp_path, association, count):
+    values = np.array([0.0, np.nan, 1.0, 2.0, 3.0, 4.0])[:count]
+    depth = Field(name="water_depth", values=values, association=association)
+    # One terrain face and three building faces: odd counts per part, so an
+    # element of 2 or 3 bytes would leave a view unaligned.
+    mesh = _with_fields(depth, mesh=_split_mesh([-2, 0, 0, 3]))
+    package, artifact = _export(mesh, tmp_path / "pkg")
+
+    gltf = pygltflib.GLTF2.load(package.path / artifact.path)
+
+    # Indices, POSITION, _WATER_DEPTH and COLOR_0 for each of the two parts.
+    assert len(gltf.bufferViews) == 2 * 4
+    for view in gltf.bufferViews:
+        assert view.byteOffset % 4 == 0 and view.byteLength % 4 == 0
+
+
+# Terrain and buildings
+
+# The tilted quad as terrain and a wall standing on its east edge as a
+# building, sharing the wall's bottom vertices 1 and 3. Terrain and building
+# faces alternate, so neither part is a run of consecutive faces.
+SPLIT_VERTICES = np.vstack(
+    [VERTICES, [[319920.0, 6397880.0, 40.0], [319920.0, 6397930.0, 40.0]]]
+)
+SPLIT_FACES = np.array([[0, 1, 3], [1, 3, 5], [0, 3, 2], [1, 5, 4]])
+SPLIT_MARKERS = np.array([-2, 0, -1, 3])
+GROUND = SPLIT_MARKERS < 0
+SPLIT_DEPTH = np.array([0.0, 1.0, 1.5, 2.0, 4.0, 5.0])
+
+
+def _split_mesh(markers=SPLIT_MARKERS):
+    mesh = _mesh(SPLIT_VERTICES, SPLIT_FACES)
+    if markers is not None:
+        mesh.markers = np.asarray(markers)
+    return mesh
+
+
+def _read_parts(package, artifact):
+    """Return the parsed GLB, its root node and each child's primitive and arrays."""
+    gltf = pygltflib.GLTF2.load(package.path / artifact.path)
+    root = gltf.nodes[gltf.scenes[gltf.scene].nodes[0]]
+    children = [gltf.nodes[index] for index in root.children]
+    parts = {
+        node.name: _read_glb(package, artifact, node.mesh)[1:] for node in children
+    }
+    return gltf, root, parts
+
+
+def _source_vertices(root, arrays):
+    """Index into SPLIT_VERTICES of each vertex of a part, found by position."""
+    x, y, z = (arrays["POSITION"] + root.translation).T
+    points = np.column_stack([x, -z, y])  # y-up back to z-up
+    distance = np.linalg.norm(points[:, None] - SPLIT_VERTICES[None], axis=2)
+    assert (distance.min(axis=1) < 1e-3).all()
+    return distance.argmin(axis=1)
+
+
+def test_glb_split_has_terrain_and_buildings_nodes(tmp_path):
+    package, artifact = _export(_split_mesh(), tmp_path / "pkg")
+
+    gltf, root, parts = _read_parts(package, artifact)
+
+    assert gltf.scenes[gltf.scene].nodes == [0]
+    x, y, z = artifact.placement.origin
+    assert root.translation == [x, z, -y]
+    assert root.mesh is None
+    assert list(parts) == ["terrain", "buildings"]
+    children = [gltf.nodes[index] for index in root.children]
+    assert (
+        sorted(node.mesh for node in children)
+        == [0, 1]
+        == list(range(len(gltf.meshes)))
+    )
+    assert all(node.translation is None and not node.children for node in children)
+    # Geometry only: no colours, no material and no rendering.
+    for primitive, arrays in parts.values():
+        assert set(arrays) == {"POSITION", "indices"}
+        assert primitive.material is None
+    assert gltf.materials == [] and artifact.rendering is None
+
+
+def test_glb_split_keeps_each_face_once_in_its_part(tmp_path):
+    package, artifact = _export(_split_mesh(), tmp_path / "pkg")
+
+    _, root, parts = _read_parts(package, artifact)
+
+    sources = {}
+    for name, keep in (("terrain", GROUND), ("buildings", ~GROUND)):
+        _, arrays = parts[name]
+        source = sources[name] = _source_vertices(root, arrays)
+        triangles = source[arrays["indices"].reshape(-1, 3)]
+        assert triangles.tolist() == SPLIT_FACES[keep].tolist()
+        # Every vertex of a part is used, and each source vertex is there once.
+        assert np.unique(arrays["indices"]).tolist() == list(range(len(source)))
+        assert len(set(source)) == len(source)
+    count = sum(len(arrays["indices"]) for _, arrays in parts.values())
+    assert count == SPLIT_FACES.size
+    # The wall's bottom vertices are written in both parts.
+    assert set(sources["terrain"]) & set(sources["buildings"]) == {1, 3}
+
+
+def test_glb_split_parts_cover_the_placement_bounds(tmp_path):
+    package, artifact = _export(_split_mesh(), tmp_path / "pkg")
+
+    gltf, root, parts = _read_parts(package, artifact)
+
+    accessors = []
+    for primitive, arrays in parts.values():
+        accessor = gltf.accessors[primitive.attributes.POSITION]
+        assert accessor.min == arrays["POSITION"].min(axis=0).tolist()
+        assert accessor.max == arrays["POSITION"].max(axis=0).tolist()
+        accessors.append(accessor)
+    low = np.min([a.min for a in accessors], axis=0) + root.translation
+    high = np.max([a.max for a in accessors], axis=0) + root.translation
+    # y-up (x, z, -y) back to z-up; -y swaps the ends of the northing range.
+    bounds = [low[0], -high[2], low[1], high[0], -low[2], high[1]]
+    assert artifact.placement.bounds == [*BOUNDS[:5], 40.0]
+    assert bounds == pytest.approx(artifact.placement.bounds, abs=1e-3)
+
+
+def test_glb_split_vertex_field_is_sliced_per_part(tmp_path):
+    mesh = _with_fields(_depth(SPLIT_DEPTH), mesh=_split_mesh())
+    package, artifact = _export(mesh, tmp_path / "pkg")
+
+    _, root, parts = _read_parts(package, artifact)
+
+    seen = {}
+    for _, arrays in parts.values():
+        source = _source_vertices(root, arrays)
+        assert arrays["_WATER_DEPTH"][:, 0].tolist() == SPLIT_DEPTH[source].tolist()
+        for index, value in zip(source, arrays["_WATER_DEPTH"][:, 0], strict=True):
+            seen.setdefault(int(index), []).append(float(value))
+    shared = {index: values for index, values in seen.items() if len(values) > 1}
+    assert shared == {1: [1.0, 1.0], 3: [2.0, 2.0]}
+
+
+def test_glb_split_vector_field_is_sliced_in_the_node_frame(tmp_path):
+    vectors = np.arange(18.0).reshape(6, 3)  # (east, north, up) per vertex
+    velocity = Field(
+        name="velocity", unit="m/s", values=vectors, dim=3, association="vertex"
+    )
+    package, artifact = _export(
+        _with_fields(velocity, mesh=_split_mesh()), tmp_path / "pkg"
+    )
+
+    _, root, parts = _read_parts(package, artifact)
+
+    assert list(parts) == ["terrain", "buildings"]
+    for _, arrays in parts.values():
+        east, north, up = vectors[_source_vertices(root, arrays)].T
+        expected = np.column_stack([east, up, -north])
+        assert arrays["_VELOCITY"].tolist() == expected.tolist()
+
+
+def test_glb_split_face_field_follows_its_faces(tmp_path):
+    values = np.array([1.0, 2.0, 3.0, 4.0])
+    depth = Field(name="water_depth", unit="m", values=values, association="face")
+    package, artifact = _export(_with_fields(depth, mesh=_split_mesh()), tmp_path / "p")
+
+    _, root, parts = _read_parts(package, artifact)
+
+    for name, keep in (("terrain", GROUND), ("buildings", ~GROUND)):
+        _, arrays = parts[name]
+        triangles = arrays["indices"].reshape(-1, 3)
+        source = _source_vertices(root, arrays)
+        assert source[triangles].tolist() == SPLIT_FACES[keep].tolist()
+        per_corner = arrays["_WATER_DEPTH"][:, 0][triangles]
+        assert per_corner.tolist() == np.repeat(values[keep, None], 3, 1).tolist()
+
+
+def test_glb_split_parts_share_the_colours_and_material(tmp_path):
+    values = SPLIT_DEPTH.copy()
+    values[4] = np.nan  # on the wall top, in the buildings part only
+    split_package, split = _export(
+        _with_fields(_depth(values), mesh=_split_mesh()), tmp_path / "split"
+    )
+    whole_package, whole = _export(
+        _with_fields(_depth(values), mesh=_split_mesh(None)), tmp_path / "whole"
+    )
+
+    _, _, whole_arrays = _read_glb(whole_package, whole)
+    gltf, root, parts = _read_parts(split_package, split)
+
+    assert list(parts) == ["terrain", "buildings"]
+    [material] = gltf.materials
+    assert material.alphaMode == "MASK"
+    assert material.pbrMetallicRoughness.metallicFactor == 0
+    assert material.pbrMetallicRoughness.roughnessFactor == 1
+    for primitive, arrays in parts.values():
+        assert primitive.material == 0
+        source = _source_vertices(root, arrays)
+        assert arrays["COLOR_0"].tolist() == whole_arrays["COLOR_0"][source].tolist()
+    # The terrain alone spans 0 to 2; the range is the whole mesh's.
+    assert split.rendering.value_range == [0.0, 5.0]
+    assert split.rendering == whole.rendering
+    assert split.placement == whole.placement
+
+
+@pytest.mark.parametrize(
+    "markers", [[-2, -2, -1, -2], [0, 0, 1, 3]], ids=["ground", "buildings"]
+)
+def test_glb_single_sign_markers_keep_one_node(tmp_path, markers):
+    package, artifact = _export(_split_mesh(markers), tmp_path / "pkg")
+    plain_package, plain = _export(_split_mesh(None), tmp_path / "plain")
+
+    gltf, _, arrays = _read_glb(package, artifact)
+
+    [node] = gltf.nodes
+    assert node.mesh == 0 and not node.children
+    assert len(arrays["POSITION"]) == len(SPLIT_VERTICES)
+    assert artifact.sha256 == plain.sha256
+
+
+def test_glb_no_markers_keep_one_node(tmp_path):
+    package, artifact = _export(_split_mesh(None), tmp_path / "pkg")
+
+    gltf, _, arrays = _read_glb(package, artifact)
+
+    [node] = gltf.nodes
+    assert node.mesh == 0 and not node.children
+    assert arrays["indices"].reshape(-1, 3).tolist() == SPLIT_FACES.tolist()
+
+
+def test_glb_markers_not_one_per_face_keep_one_node(tmp_path):
+    from dtcc_core.datasets.package import _write_glb_artifact
+
+    mesh = _split_mesh([-2, 0])
+    # A canonical package refuses such a Mesh, so the GLB writer is called directly.
+    with pytest.raises(ValueError, match="one integer per face"):
+        _export(mesh, tmp_path / "pkg")
+    _write_glb_artifact(tmp_path / "model.glb", mesh, "EPSG:3006", {})
+
+    gltf = pygltflib.GLTF2.load(tmp_path / "model.glb")
+
+    [node] = gltf.nodes
+    assert node.mesh == 0 and not node.children
+
+
+def test_mesh_save_glb_does_not_split(tmp_path):
+    mesh = Mesh(vertices=SPLIT_VERTICES, faces=SPLIT_FACES, markers=SPLIT_MARKERS)
+    mesh.save(tmp_path / "model.glb")
+
+    gltf = pygltflib.GLTF2.load(tmp_path / "model.glb")
+
+    [node] = gltf.nodes
+    assert node.mesh == 0 and not node.children
+    assert len(gltf.meshes) == 1

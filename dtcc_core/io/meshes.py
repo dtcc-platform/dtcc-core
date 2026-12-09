@@ -544,7 +544,7 @@ def _save_xdmf_volume_mesh(mesh, path):
 _Z_UP_TO_Y_UP = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]])
 
 
-def _save_gltf_mesh(mesh, path, attributes=None):
+def _save_gltf_mesh(mesh, path, attributes=None, parts=None):
     """Save a triangle mesh as glTF 2.0 (.gltf with a .bin file, or .glb).
 
     Indices are written as uint32 and positions as float32, matching the
@@ -561,6 +561,14 @@ def _save_gltf_mesh(mesh, path, attributes=None):
     primitive gets a non-metallic, fully rough material, so the colours show
     as they are; its ``alphaMode`` is ``MASK`` when a ``COLOR_0`` alpha is
     below 255, so the surface around those vertices is not drawn.
+
+    Without ``parts`` the scene has one node, with the translation and the
+    mesh. ``parts`` maps child node names to arrays of face indices: the root
+    node then keeps the translation and has no mesh, and each part becomes a
+    named child node, in order, with its own mesh of those faces. A part holds
+    only the vertices its faces use, re-indexed, with the attributes sliced to
+    them, so a vertex shared by two parts is written in both. All parts are
+    relative to the same translation and share the one material.
     """
     faces = np.asarray(mesh.faces)
     vertices = np.asarray(mesh.vertices, dtype=np.float64)
@@ -574,95 +582,25 @@ def _save_gltf_mesh(mesh, path, attributes=None):
     vertices = vertices @ _Z_UP_TO_Y_UP.T
     origin = (vertices.min(axis=0) + vertices.max(axis=0)) / 2.0
     positions = (vertices - origin).astype(np.float32)
-    indices = faces.astype(np.uint32)
-
-    triangles_binary_blob = indices.flatten().tobytes()
-    points_binary_blob = positions.flatten().tobytes()
-    # float32 components and uint8 VEC4 colours are 4-byte multiples per
-    # vertex, so each view stays aligned.
-    extra = {
-        name: np.ascontiguousarray(values)
-        for name, values in (attributes or {}).items()
-    }
-    data = triangles_binary_blob + points_binary_blob
-    data += b"".join(values.tobytes() for values in extra.values())
+    extra = attributes or {}
 
     model = pygltflib.GLTF2()
-    scene = pygltflib.Scene(nodes=[0])
-    model.scenes.append(scene)
+    model.scenes.append(pygltflib.Scene(nodes=[0]))
     model.scene = 0
-    nodes = pygltflib.Node(mesh=0, translation=origin.tolist())
-    model.nodes.append(nodes)
-
-    buffer = pygltflib.Buffer()
-    buffer.byteLength = len(data)
-    model.buffers.append(buffer)
-    model.set_binary_blob(data)
-
-    triangle_accessor = pygltflib.Accessor(
-        bufferView=0,
-        componentType=pygltflib.UNSIGNED_INT,
-        count=indices.size,
-        type=pygltflib.SCALAR,
-        max=[int(indices.max())],
-        min=[int(indices.min())],
-    )
-    model.accessors.append(triangle_accessor)
-    points_accessor = pygltflib.Accessor(
-        bufferView=1,
-        componentType=pygltflib.FLOAT,
-        count=len(positions),
-        type=pygltflib.VEC3,
-        max=positions.max(axis=0).tolist(),
-        min=positions.min(axis=0).tolist(),
-    )
-    model.accessors.append(points_accessor)
-
-    triangle_view = pygltflib.BufferView(
-        buffer=0,
-        byteLength=len(triangles_binary_blob),
-        byteOffset=0,
-        target=pygltflib.ELEMENT_ARRAY_BUFFER,
-    )
-    model.bufferViews.append(triangle_view)
-    points_view = pygltflib.BufferView(
-        buffer=0,
-        byteLength=len(points_binary_blob),
-        byteOffset=len(triangles_binary_blob),
-        target=pygltflib.ARRAY_BUFFER,
-    )
-    model.bufferViews.append(points_view)
-
-    mesh = pygltflib.Mesh()
-    primitive = pygltflib.Primitive(attributes={"POSITION": 1}, indices=0)
-    mesh.primitives.append(primitive)
-    offset = len(triangles_binary_blob) + len(points_binary_blob)
-    for name, values in extra.items():
-        model.bufferViews.append(
-            pygltflib.BufferView(
-                buffer=0,
-                byteLength=values.nbytes,
-                byteOffset=offset,
-                target=pygltflib.ARRAY_BUFFER,
+    if parts is None:
+        model.nodes.append(pygltflib.Node(mesh=0, translation=origin.tolist()))
+        pieces = [(faces, slice(None))]
+    else:
+        model.nodes.append(
+            pygltflib.Node(
+                translation=origin.tolist(), children=list(range(1, len(parts) + 1))
             )
         )
-        offset += values.nbytes
-        colour = values.dtype == np.uint8
-        model.accessors.append(
-            pygltflib.Accessor(
-                bufferView=len(model.bufferViews) - 1,
-                componentType=pygltflib.UNSIGNED_BYTE if colour else pygltflib.FLOAT,
-                normalized=colour,
-                count=len(values),
-                type={
-                    1: pygltflib.SCALAR,
-                    2: pygltflib.VEC2,
-                    3: pygltflib.VEC3,
-                    4: pygltflib.VEC4,
-                }[values.shape[1]],
-            )
-        )
-        primitive.attributes[name] = len(model.accessors) - 1
+        pieces = []
+        for index, (name, part) in enumerate(parts.items()):
+            model.nodes.append(pygltflib.Node(name=name, mesh=index))
+            used, inverse = np.unique(faces[part], return_inverse=True)
+            pieces.append((inverse.reshape(-1, 3), used))
     if "COLOR_0" in extra:
         masked = (extra["COLOR_0"][:, 3] < 255).any()
         model.materials.append(
@@ -673,8 +611,68 @@ def _save_gltf_mesh(mesh, path, attributes=None):
                 alphaMode=pygltflib.MASK if masked else pygltflib.OPAQUE,
             )
         )
-        primitive.material = 0
-    model.meshes.append(mesh)
+
+    # float32 components, uint32 indices and uint8 VEC4 colours are 4-byte
+    # multiples per element, so each view stays aligned.
+    data = bytearray()
+
+    def add(values, target, **accessor):
+        model.bufferViews.append(
+            pygltflib.BufferView(
+                buffer=0, byteLength=values.nbytes, byteOffset=len(data), target=target
+            )
+        )
+        data.extend(values.tobytes())
+        model.accessors.append(
+            pygltflib.Accessor(
+                bufferView=len(model.bufferViews) - 1, count=len(values), **accessor
+            )
+        )
+        return len(model.accessors) - 1
+
+    for part_faces, used in pieces:
+        indices = part_faces.astype(np.uint32).flatten()
+        part_positions = positions[used]
+        primitive = pygltflib.Primitive(
+            indices=add(
+                indices,
+                pygltflib.ELEMENT_ARRAY_BUFFER,
+                componentType=pygltflib.UNSIGNED_INT,
+                type=pygltflib.SCALAR,
+                max=[int(indices.max())],
+                min=[int(indices.min())],
+            ),
+            attributes={
+                "POSITION": add(
+                    part_positions,
+                    pygltflib.ARRAY_BUFFER,
+                    componentType=pygltflib.FLOAT,
+                    type=pygltflib.VEC3,
+                    max=part_positions.max(axis=0).tolist(),
+                    min=part_positions.min(axis=0).tolist(),
+                )
+            },
+        )
+        for name, values in extra.items():
+            colour = values.dtype == np.uint8
+            primitive.attributes[name] = add(
+                np.ascontiguousarray(values[used]),
+                pygltflib.ARRAY_BUFFER,
+                componentType=pygltflib.UNSIGNED_BYTE if colour else pygltflib.FLOAT,
+                normalized=colour,
+                type={
+                    1: pygltflib.SCALAR,
+                    2: pygltflib.VEC2,
+                    3: pygltflib.VEC3,
+                    4: pygltflib.VEC4,
+                }[values.shape[1]],
+            )
+        if model.materials:
+            primitive.material = 0
+        model.meshes.append(pygltflib.Mesh(primitives=[primitive]))
+
+    data = bytes(data)
+    model.buffers.append(pygltflib.Buffer(byteLength=len(data)))
 
     # FIXME: Figure out how to handle optional arguments
     # if write_format == "json":

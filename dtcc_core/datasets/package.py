@@ -173,7 +173,9 @@ def export_model_package(
 
     Canonical format="glb" writes a map-placed GLB of a Mesh, the only type
     that admits it, in a projected CRS. Positions are float32 relative to the
-    placement origin recorded in the manifest. On a Mesh with Fields, field
+    placement origin recorded in the manifest. A Mesh with both negative
+    (ground) and non-negative face markers is split into ``terrain`` and
+    ``buildings`` child nodes of the root. On a Mesh with Fields, field
     selects the Field written as a raw vertex attribute and as colours, which
     colormap, value_range and unit control as for PNG; band does not apply.
     Legacy packages refuse glb.
@@ -454,14 +456,14 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
     the glb ``field`` default of the Dataset's export entry, if it names one.
     ``unit`` defaults to the Field's unit, then to the Dataset's
     ``value_units`` view hint, else null. A face Field unwelds the mesh: each
-    triangle gets its own three vertices carrying its value. A whole
-    2- or 3-component Field is coloured by its magnitude; three components
-    are stored in glTF's y-up node frame, as POSITION is, and two stay
-    ``(east, north)`` in the model frame. Non-finite values are written as 0.0 with
-    ``COLOR_0`` alpha 0; a vector with any non-finite component is written
-    as 0.0 in every component. An empty mesh, non-finite vertices, a mesh without a
-    projected CRS and an option that does not apply raise before anything is
-    written.
+    triangle gets its own three vertices carrying its value, and keeps its
+    marker. A whole 2- or 3-component Field is coloured by its magnitude;
+    three components are stored in glTF's y-up node frame, as POSITION is,
+    and two stay ``(east, north)`` in the model frame. Non-finite values are
+    written as 0.0 with ``COLOR_0`` alpha 0; a vector with any non-finite
+    component is written as 0.0 in every component. An empty mesh, non-finite
+    vertices, a mesh without a projected CRS and an option that does not
+    apply raise before anything is written.
     """
     import re
 
@@ -581,6 +583,7 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
         mesh = Mesh(
             vertices=np.asarray(mesh.vertices)[faces].reshape(-1, 3),
             faces=np.arange(faces.size).reshape(-1, 3),
+            markers=mesh.markers,
         )
         raw, colours = np.repeat(raw, 3, axis=0), np.repeat(colours, 3, axis=0)
     return mesh, crs, {attribute: raw, "COLOR_0": colours}, rendering
@@ -616,14 +619,25 @@ def _glb_field_default(obj, names):
 def _write_glb_artifact(path: Path, mesh, crs: str, attributes) -> MeshPlacement:
     """Write ``mesh`` with extra vertex ``attributes`` as GLB.
 
-    Returns the placement in ``crs``.
+    A mesh with one marker per face, some negative (ground) and some not, is
+    split into two child nodes of the root: ``terrain``, the faces with
+    negative markers, then ``buildings``, the rest. Any other mesh is one
+    node. Returns the placement of the whole mesh in ``crs``.
     """
     import numpy as np
     from rasterio.warp import transform_bounds
 
     from ..io.meshes import _save_gltf_mesh
 
-    origin = _save_gltf_mesh(mesh, path, attributes)
+    markers = np.asarray(mesh.markers)
+    ground = markers < 0
+    parts = None
+    if len(markers) == len(mesh.faces) and ground.any() and not ground.all():
+        parts = {
+            "terrain": np.flatnonzero(ground),
+            "buildings": np.flatnonzero(~ground),
+        }
+    origin = _save_gltf_mesh(mesh, path, attributes, parts)
     vertices = np.asarray(mesh.vertices, dtype=np.float64)
     low, high = vertices.min(axis=0), vertices.max(axis=0)
     return MeshPlacement(
