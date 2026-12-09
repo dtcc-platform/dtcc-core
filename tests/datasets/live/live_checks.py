@@ -22,7 +22,10 @@ import numpy as np
 EXPECTED_CRS = "EPSG:3006"
 
 # Heights in metres anywhere in the Gothenburg test area, with margin.
-GROUND_HEIGHT_RANGE = (-20.0, 300.0)
+# Heights in metres in the Gothenburg test bbox: ground and roofs are below
+# 100 m today. Heights in feet or with a shifted datum fall outside.
+GROUND_HEIGHT_RANGE = (-20.0, 130.0)
+POINT_HEIGHT_RANGE = (-20.0, 200.0)
 
 # ASPRS LAS classification codes; Lantmäteriet uses a subset.
 LAS_CLASS_RANGE = (0, 63)
@@ -81,7 +84,7 @@ def points_bounds(points: np.ndarray) -> tuple[float, float, float, float] | Non
 
 
 def _fmt_box(box: Sequence[float]) -> str:
-    return "(" + ", ".join(f"{value:.0f}" for value in box) + ")"
+    return "(" + ", ".join(f"{value:.7g}" for value in box) + ")"
 
 
 def location_problems(bounds: Any, bbox: Bbox, what: str) -> list[str]:
@@ -93,8 +96,8 @@ def location_problems(bounds: Any, bbox: Bbox, what: str) -> list[str]:
     bxmin, bymin, bxmax, bymax = bbox[:4]
     if xmax < bxmin or xmin > bxmax or ymax < bymin or ymin > bymax:
         return [
-            f"{what} bounds {_fmt_box(box)} do not overlap the requested bbox "
-            f"{_fmt_box(bbox[:4])}; the CRS or unit may have changed"
+            f"{what} at {_fmt_box(box)}, outside bbox {_fmt_box(bbox[:4])}: "
+            "CRS or unit changed?"
         ]
     return []
 
@@ -216,7 +219,7 @@ def check_point_cloud(pc: Any, bbox: Bbox) -> list[str]:
         kept = ~np.isin(classes, NOISE_CLASSES)
         if kept.any():
             problems += range_problems(
-                points[kept, 2], *GROUND_HEIGHT_RANGE, "point height", "m"
+                points[kept, 2], *POINT_HEIGHT_RANGE, "point height", "m"
             )
         problems += range_problems(classes, *LAS_CLASS_RANGE, "classification code")
         if GROUND_CLASS not in set(classes.tolist()):
@@ -409,25 +412,48 @@ def check_satellite_imagery(raster: Any, bbox: Bbox) -> list[str]:
         problems.append(f"image is {data.dtype}, expected uint8")
     if not (data[..., 3] > 0).any():
         problems.append("alpha band is 0 everywhere: no pixel holds imagery")
+    colours = _flat_colours(data)
+    if colours is not None and not _near_white(colours):
+        problems.append(
+            f"image has only {len(colours)} distinct colours, for example "
+            f"{tuple(int(v) for v in colours[0])}: a placeholder, not imagery"
+        )
     return problems
 
 
-def flat_satellite_image(raster: Any) -> str | None:
-    """Return why the image cannot be judged when it is almost one colour.
+# A flat image this bright is cloud or snow; darker flat images are placeholders.
+NEAR_WHITE = 200
 
-    A cloud or snow over the small bbox gives such an image even in a clear
-    scene, and so does a placeholder. The two cannot be told apart, so the
-    live case skips with this reason instead of failing; a placeholder then
-    shows up as the same skip every week.
-    """
-    data = np.asarray(raster.data)
+
+def _flat_colours(data: np.ndarray) -> np.ndarray | None:
+    """Return the RGB colours of an image with fewer than 10, else None."""
     if data.ndim != 3 or data.shape[2] < 3:
         return None
     colours = np.unique(data[..., :3].reshape(-1, 3), axis=0)
-    if len(colours) >= 10:
+    return colours if len(colours) < 10 else None
+
+
+def _near_white(colours: np.ndarray) -> bool:
+    return bool((colours >= NEAR_WHITE).all())
+
+
+def flat_satellite_image(raster: Any) -> str | None:
+    """Return why the image cannot be judged when it is almost one near-white colour.
+
+    Cloud or snow over the small bbox gives such an image even in a mostly
+    clear scene, so the live case skips with this reason instead of failing.
+    A flat image of any darker colour is a placeholder, and
+    ``check_satellite_imagery`` fails it.
+    """
+    colours = _flat_colours(np.asarray(raster.data))
+    if colours is None or not _near_white(colours):
         return None
     return (
-        f"image has only {len(colours)} distinct colours, for example "
-        f"{tuple(int(v) for v in colours[0])}: cloud or snow over the bbox, or a "
-        "placeholder"
+        f"image has only {len(colours)} distinct near-white colours, for example "
+        f"{tuple(int(v) for v in colours[0])}: cloud or snow over the bbox"
     )
+
+
+def assert_looks_right(problems: Sequence[str], upstream: str) -> None:
+    """Fail with every problem on the first line of the message."""
+    assert not problems, failure_message(problems, upstream)

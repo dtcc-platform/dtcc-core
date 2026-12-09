@@ -9,8 +9,8 @@ normally then fails the case with a message that says what changed.
 
 SMHI, roads, orthophoto and transit datasets have their own live test files.
 Transient upstream failures skip, as described in ``live_policy``, and so does
-a satellite image that is almost one colour, which cloud or snow over the bbox
-also gives.
+a satellite image that is almost one near-white colour, which cloud or snow
+over the bbox gives.
 
 Downloads are cached, so a warm local cache can answer a case without
 contacting its upstream. CI starts with an empty cache.
@@ -185,4 +185,4 @@ def test_dataset_live(case: LiveDatasetCase) -> None:
     if reason:
         pytest.skip(f"{case.id} ({case.upstream}): {reason}")
     problems = case.check(result, SMALL_BBOX)
-    assert not problems, checks.failure_message(problems, case.upstream)
+    checks.assert_looks_right(problems, case.upstream)

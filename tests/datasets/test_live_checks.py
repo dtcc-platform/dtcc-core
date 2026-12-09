@@ -317,6 +317,21 @@ def _white_image(raster):
     return raster
 
 
+def _black_image(raster):
+    raster.data[..., :3] = 0
+    return raster
+
+
+def _heights_in_feet(pc):
+    pc.points[:, 2] *= 3.28084
+    return pc
+
+
+def _mesh_in_feet(mesh):
+    mesh.vertices[:, 2] *= 3.28084
+    return mesh
+
+
 def _transparent_image(raster):
     raster.data[..., 3] = 0
     return raster
@@ -333,7 +348,11 @@ def _three_bands(raster):
 
 
 WRONG = [
-    ("point_cloud", _move_points_to_lonlat, "do not overlap the requested bbox"),
+    (
+        "point_cloud",
+        _move_points_to_lonlat,
+        "outside bbox (319700, 6397800, 319900, 6398000): CRS or unit changed?",
+    ),
     ("point_cloud", _heights_in_millimetres, "point height range"),
     ("point_cloud", _no_ground, "no ground points (class 2)"),
     ("point_cloud", _short_classification, "10 classification codes for 20000 points"),
@@ -365,6 +384,9 @@ WRONG = [
     ("built_up", _built_up_in_cm2, "built-up surface per 100 m cell range"),
     ("built_up", _built_up_in_wgs84, "built-up raster CRS is EPSG:4326"),
     ("satellite", _transparent_image, "alpha band is 0 everywhere"),
+    ("satellite", _black_image, "only 1 distinct colours, for example (0, 0, 0)"),
+    ("point_cloud", _heights_in_feet, "point height range"),
+    ("terrain_mesh", _mesh_in_feet, "terrain height range"),
     ("satellite", _float_image, "image is float32, expected uint8"),
     ("satellite", _three_bands, "expected (rows, cols, 4)"),
 ]
@@ -407,8 +429,11 @@ def test_every_live_case_has_a_check():
 
 def test_a_flat_satellite_image_is_inconclusive_not_failed():
     assert checks.flat_satellite_image(_satellite()) is None
-    reason = checks.flat_satellite_image(_white_image(_satellite()))
-    assert "only 1 distinct colours, for example (255, 255, 255)" in reason
+    white = _white_image(_satellite())
+    reason = checks.flat_satellite_image(white)
+    assert "only 1 distinct near-white colours, for example (255, 255, 255)" in reason
+    assert checks.check_satellite_imagery(white, BBOX) == []
+    assert checks.flat_satellite_image(_black_image(_satellite())) is None
 
 
 def test_the_satellite_case_skips_a_flat_image():
@@ -435,8 +460,13 @@ def test_a_number_field_that_turns_boolean_fails():
 
 
 def test_the_run_summary_shows_what_changed(tmp_path):
-    """A failed check reaches the workflow's run summary with its problems."""
+    """A failed check reaches the workflow's run summary with its problems.
+
+    The case runs ``assert_looks_right``, the assertion the live cases use, in
+    a separate pytest run that writes the JUnit report the workflow reads.
+    """
     import importlib.util
+    import os
     import subprocess
     import sys
     from pathlib import Path
@@ -446,9 +476,9 @@ def test_the_run_summary_shows_what_changed(tmp_path):
     problems += ["field 'andamal1' missing from 18 of 18 buildings"]
     case = tmp_path / "test_case.py"
     case.write_text(
-        f"def test_dataset_live():\n"
-        f"    problems = {problems!r}\n"
-        f"    assert not problems, {checks.failure_message(problems, 'LM')!r}\n",
+        "from tests.datasets.live.live_checks import assert_looks_right\n\n\n"
+        "def test_dataset_live():\n"
+        f"    assert_looks_right({problems!r}, 'LM')\n",
         encoding="utf-8",
     )
     report = tmp_path / "live-results.xml"
@@ -465,18 +495,22 @@ def test_the_run_summary_shows_what_changed(tmp_path):
             f"--rootdir={tmp_path}",
         ],
         cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(root)},
         capture_output=True,
         check=False,
+        timeout=120,
     )
 
     script = root / "scripts/summarize_live_tests.py"
     spec = importlib.util.spec_from_file_location("summarize_live_tests", script)
     summarizer = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(summarizer)
-    row = next(
+    rows = [
         line
         for line in summarizer.summarize(report).splitlines()
         if "test_dataset_live" in line
-    )
+    ]
+    assert len(rows) == 1 and "❌" in rows[0], rows
+    row = rows[0]
     assert "point cloud CRS is EPSG:4326, expected EPSG:3006" in row
     assert "field 'andamal1' missing from 18 of 18 buildings" in row

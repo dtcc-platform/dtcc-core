@@ -79,8 +79,9 @@ result still looks right, not just that it arrived: its CRS when it records
 one, that it overlaps the bbox, the fields downstream code relies on, and loose
 value ranges (`tests/datasets/live/live_checks.py`). A failure lists what
 changed on one line, for example `CRS is EPSG:4326, expected EPSG:3006`, so
-the run summary shows it. A satellite image that is almost one colour skips,
-because cloud or snow over the bbox looks the same as a placeholder.
+the run summary shows it. A satellite image that is almost one near-white
+colour skips, because cloud or snow over the bbox gives it; a flat image of a
+darker colour fails as a placeholder.
 `tests/datasets/test_live_checks.py` tests the checks offline. Not covered in
 CI:
 
