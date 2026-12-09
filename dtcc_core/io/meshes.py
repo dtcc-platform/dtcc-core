@@ -544,7 +544,7 @@ def _save_xdmf_volume_mesh(mesh, path):
 _Z_UP_TO_Y_UP = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]])
 
 
-def _save_gltf_mesh(mesh, path):
+def _save_gltf_mesh(mesh, path, attributes=None):
     """Save a triangle mesh as glTF 2.0 (.gltf with a .bin file, or .glb).
 
     Indices are written as uint32 and positions as float32, matching the
@@ -553,6 +553,14 @@ def _save_gltf_mesh(mesh, path):
     coordinates such as SWEREF 99 TM northings keep float32 precision. The
     mesh is rotated from z-up to glTF's y-up. Returns that centre in the
     mesh's own z-up frame.
+
+    ``attributes`` maps extra vertex attribute names to float32 arrays of
+    shape (vertices, 1 to 4), written as they are, and ``COLOR_0`` to a
+    uint8 array of shape (vertices, 4), written as normalized integers. These
+    are the only kinds supported, and nothing checks for others. With ``COLOR_0`` the
+    primitive gets a non-metallic, fully rough material, so the colours show
+    as they are; its ``alphaMode`` is ``MASK`` when a ``COLOR_0`` alpha is
+    below 255, so the surface around those vertices is not drawn.
     """
     faces = np.asarray(mesh.faces)
     vertices = np.asarray(mesh.vertices, dtype=np.float64)
@@ -570,7 +578,14 @@ def _save_gltf_mesh(mesh, path):
 
     triangles_binary_blob = indices.flatten().tobytes()
     points_binary_blob = positions.flatten().tobytes()
+    # float32 components and uint8 VEC4 colours are 4-byte multiples per
+    # vertex, so each view stays aligned.
+    extra = {
+        name: np.ascontiguousarray(values)
+        for name, values in (attributes or {}).items()
+    }
     data = triangles_binary_blob + points_binary_blob
+    data += b"".join(values.tobytes() for values in extra.values())
 
     model = pygltflib.GLTF2()
     scene = pygltflib.Scene(nodes=[0])
@@ -621,6 +636,44 @@ def _save_gltf_mesh(mesh, path):
     mesh = pygltflib.Mesh()
     primitive = pygltflib.Primitive(attributes={"POSITION": 1}, indices=0)
     mesh.primitives.append(primitive)
+    offset = len(triangles_binary_blob) + len(points_binary_blob)
+    for name, values in extra.items():
+        model.bufferViews.append(
+            pygltflib.BufferView(
+                buffer=0,
+                byteLength=values.nbytes,
+                byteOffset=offset,
+                target=pygltflib.ARRAY_BUFFER,
+            )
+        )
+        offset += values.nbytes
+        colour = values.dtype == np.uint8
+        model.accessors.append(
+            pygltflib.Accessor(
+                bufferView=len(model.bufferViews) - 1,
+                componentType=pygltflib.UNSIGNED_BYTE if colour else pygltflib.FLOAT,
+                normalized=colour,
+                count=len(values),
+                type={
+                    1: pygltflib.SCALAR,
+                    2: pygltflib.VEC2,
+                    3: pygltflib.VEC3,
+                    4: pygltflib.VEC4,
+                }[values.shape[1]],
+            )
+        )
+        primitive.attributes[name] = len(model.accessors) - 1
+    if "COLOR_0" in extra:
+        masked = (extra["COLOR_0"][:, 3] < 255).any()
+        model.materials.append(
+            pygltflib.Material(
+                pbrMetallicRoughness=pygltflib.PbrMetallicRoughness(
+                    metallicFactor=0, roughnessFactor=1
+                ),
+                alphaMode=pygltflib.MASK if masked else pygltflib.OPAQUE,
+            )
+        )
+        primitive.material = 0
     model.meshes.append(mesh)
 
     # FIXME: Figure out how to handle optional arguments

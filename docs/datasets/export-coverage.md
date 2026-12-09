@@ -113,8 +113,9 @@ web = restored.export("out/weather-web.dtccpkg", canonical=True, format="geojson
 may end in `.dtccpkg` for an archive; any other path gives a directory.
 `format="png"` and `format="tif"` apply to products whose Web formats column
 lists them. Their options are `field`, `band`, `colormap`, `value_range` and
-`unit`. An option that does not apply to the chosen format raises before
-anything is written. `format="glb"` takes none of these options.
+`unit`. `format="glb"` takes the same options except `band`, and only for a
+Mesh that carries Fields. An option that does not apply to the chosen format
+raises before anything is written.
 `format="geojson"` or `format="glb"` on a product without that web format
 raises as well.
 
@@ -131,7 +132,8 @@ A package is a directory or a `.dtccpkg` archive with:
   canonical model: the GeoJSON, PNG, GeoTIFF or GLB requested.
   A GeoJSON artifact records `crs` `EPSG:4326` and its WGS84 `bounds`. A PNG
   or GeoTIFF artifact records `placement` and `rendering` instead, and a GLB
-  artifact records `placement` only, each with `crs` and `bounds` null.
+  artifact records `placement`, plus `rendering` when it carries a Field, each
+  with `crs` and `bounds` null.
 
   The derived artifact is a map view, not a second copy of the model. GeoJSON
   carries no mesh connectivity, and simulation products become point and line
@@ -204,9 +206,10 @@ size and SHA-256 digest before use.
 projected CRS; otherwise it raises before anything is written.
 
 1. The manifest entry has `format` `glb`, `media_type` `model/gltf-binary`,
-   `data_kind` `mesh`, `crs` and `bounds` null, and no `rendering`.
-   `placement` holds `crs`, `origin` `[x, y, z]` and `bounds` `[minx, miny,
-   minz, maxx, maxy, maxz]` in that CRS with z up, and `bounds_wgs84`.
+   `data_kind` `mesh`, and `crs` and `bounds` null. `placement` holds `crs`,
+   `origin` `[x, y, z]` and `bounds` `[minx, miny, minz, maxx, maxy, maxz]` in
+   that CRS with z up, and `bounds_wgs84`. A GLB of a Mesh without Fields has
+   no `rendering`.
 2. The file is glTF 2.0 binary in metres, right-handed and y-up:
    `(x, y, z) = (east - Ox, up - Oz, -(north - Oy))` for origin `O`. One node
    carries the mesh; its `translation` is the origin in that y-up frame, and
@@ -216,6 +219,35 @@ projected CRS; otherwise it raises before anything is written.
    is offset by one shared origin: subtract one file's root translation, or
    `placement.origin` mapped to `[x, z, -y]`. Use flat shading or
    `computeVertexNormals()`.
+4. A Mesh with Fields carries one of them: the one `field=` names, else the
+   only one, else the glb `field` default of the Dataset's export entry for
+   the product. With several Fields and no such default, export raises and
+   lists the Fields. `"name:component"` selects one component of a vector
+   Field.
+   The raw values are a float32 vertex attribute `_<NAME>`, the selection
+   uppercased with characters outside `A-Z`, `0-9` and `_` replaced by `_`
+   (`water_depth` gives `_WATER_DEPTH`, `velocity:u` gives `_VELOCITY_U`).
+   three.js exposes it lowercased, as `geometry.attributes._water_depth`. It
+   is SCALAR, or VEC2 or VEC3 for a whole two- or three-component Field. A
+   VEC3 is stored in the node frame, as POSITION is: `(east, up, -north)`, so
+   the model's `(u, v, w)` is `(x, -z, y)` of the attribute. A VEC2 stays in
+   the model frame, `(east, north)`. A component selected with
+   `"name:component"` is taken in the model frame (`u` is east). A face Field
+   is unwelded: each triangle has its own three vertices carrying the face
+   value.
+5. `COLOR_0` holds the colours, normalized RGBA8 in linear RGB: the values (the
+   magnitude of a VEC2 or VEC3) map through `colormap` over `value_range`, clamped, as
+   for PNG. The mesh has one material, non-metallic (`metallicFactor` 0,
+   `roughnessFactor` 1), so the colours show as they are. Alpha is the
+   validity mask: a non-finite value is written as 0.0 in `_<NAME>` with
+   alpha 0 (a vector with any non-finite component as 0.0 in all of them), and
+   the material's `alphaMode` is then `MASK`, so the surface around those
+   vertices is not drawn. A GLB without Fields has no material.
+6. `rendering` records `field`, `unit`, `value_range` and `colormap`, all four
+   always present, for a legend, and `attribute`, the `_<NAME>` written. The
+   default `value_range` is the finite values' minimum and maximum. `unit`
+   defaults to the Field's unit; when that is empty, to the Dataset's
+   `value_units` view hint; else it is null.
 
 ## Reader compatibility
 

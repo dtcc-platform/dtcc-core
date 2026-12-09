@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import math
 import zipfile
 
+import matplotlib
 import numpy as np
 import pygltflib
 import pytest
@@ -16,9 +18,11 @@ from dtcc_core.datasets.schema import (
     DatasetArtifact,
     DatasetManifest,
     MeshPlacement,
+    MeshRendering,
     RasterPlacement,
+    RasterRendering,
 )
-from dtcc_core.model import BuildingCollection, Mesh, PointCloud, VolumeMesh
+from dtcc_core.model import BuildingCollection, Field, Mesh, PointCloud, VolumeMesh
 from dtcc_core.model.geometry.transform import Transform
 
 TO_WGS84 = Transformer.from_crs("EPSG:3006", "EPSG:4326", always_xy=True)
@@ -48,8 +52,8 @@ def _mesh(vertices=VERTICES, faces=FACES, srs="EPSG:3006"):
     return _attach(Mesh(vertices=vertices, faces=faces, transform=Transform(srs=srs)))
 
 
-def _export(model, path):
-    package = model.export(path, canonical=True, format="glb")
+def _export(model, path, **options):
+    package = model.export(path, canonical=True, format="glb", **options)
     [derived] = [a for a in package.artifacts if a.role == "derived"]
     return package, derived
 
@@ -190,9 +194,24 @@ def test_mesh_and_raster_placements_round_trip_as_their_own_type():
             nodata="NaN",
         ),
     )
-    for artifact, kind in ((mesh, MeshPlacement), (raster, RasterPlacement)):
+    mesh.rendering = MeshRendering(
+        field="water_depth",
+        unit=None,
+        value_range=[0.0, 2.0],
+        colormap="viridis",
+        attribute="_WATER_DEPTH",
+    )
+    raster.rendering = RasterRendering(
+        field="water_depth", value_range=[0.0, 2.0], transparent_nodata=True
+    )
+    for artifact, kind, rendering in (
+        (mesh, MeshPlacement, MeshRendering),
+        (raster, RasterPlacement, RasterRendering),
+    ):
         text = artifact.model_dump_json()
-        assert type(DatasetArtifact.model_validate_json(text).placement) is kind
+        restored = DatasetArtifact.model_validate_json(text)
+        assert type(restored.placement) is kind
+        assert type(restored.rendering) is rendering
         manifest = context.manifest(artifacts=[artifact])
         for strict in (False, True):
             restored = DatasetManifest.model_validate(
@@ -200,6 +219,7 @@ def test_mesh_and_raster_placements_round_trip_as_their_own_type():
             )
             assert restored == manifest
             assert type(restored.artifacts[0].placement) is kind
+            assert type(restored.artifacts[0].rendering) is rendering
 
 
 @pytest.mark.parametrize(
@@ -261,3 +281,606 @@ def test_glb_binary_matches_the_placement(tmp_path):
     # y-up (x, z, -y) back to z-up; -y swaps the ends of the northing range.
     bounds = [low[0], -high[2], low[1], high[0], -low[2], high[1]]
     assert bounds == pytest.approx(artifact.placement.bounds, abs=1e-3)
+
+
+# Field colouring
+
+DEPTH = np.array([0.0, 1.0, 1.5, 2.0])
+
+
+def _with_fields(*fields, mesh=None):
+    mesh = _mesh() if mesh is None else mesh
+    mesh.fields.extend(fields)
+    return mesh
+
+
+def _depth(values=DEPTH, unit="m"):
+    return Field(
+        name="water_depth", unit=unit, values=np.asarray(values), association="vertex"
+    )
+
+
+def _velocity(association="vertex", count=4):
+    values = np.arange(3.0 * count).reshape(count, 3)
+    return Field(
+        name="velocity", unit="m/s", values=values, dim=3, association=association
+    )
+
+
+def _read_glb(package, artifact):
+    """Return the parsed GLB, its primitive and its attributes as arrays."""
+    gltf = pygltflib.GLTF2.load(package.path / artifact.path)
+    blob = gltf.binary_blob()
+    [primitive] = gltf.meshes[0].primitives
+    types = {
+        pygltflib.FLOAT: np.float32,
+        pygltflib.UNSIGNED_BYTE: np.uint8,
+        pygltflib.UNSIGNED_INT: np.uint32,
+    }
+    widths = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}
+
+    def read(index):
+        accessor = gltf.accessors[index]
+        view = gltf.bufferViews[accessor.bufferView]
+        width = widths[accessor.type]
+        values = np.frombuffer(
+            blob,
+            types[accessor.componentType],
+            accessor.count * width,
+            view.byteOffset + accessor.byteOffset,
+        )
+        return values.reshape(accessor.count, width)
+
+    names = {
+        name: index
+        for name, index in vars(primitive.attributes).items()
+        if index is not None
+    }
+    arrays = {name: read(index) for name, index in names.items()}
+    arrays["indices"] = read(primitive.indices)
+    return gltf, primitive, arrays
+
+
+def _linear_colour(colormap, fraction):
+    """Colormap colour at ``fraction`` as linear RGBA8, from sRGB per IEC 61966-2-1."""
+
+    def linear(c):
+        return c / 12.92 if c <= 0.04045 else math.pow((c + 0.055) / 1.055, 2.4)
+
+    red, green, blue, _ = matplotlib.colormaps[colormap](float(fraction))
+    return [round(linear(c) * 255) for c in (red, green, blue)] + [255]
+
+
+def test_glb_vertex_field(tmp_path):
+    package, artifact = _export(_with_fields(_depth()), tmp_path / "pkg")
+
+    gltf, primitive, arrays = _read_glb(package, artifact)
+
+    assert set(arrays) == {"POSITION", "COLOR_0", "_WATER_DEPTH", "indices"}
+    raw = gltf.accessors[primitive.attributes._WATER_DEPTH]
+    assert (raw.type, raw.componentType) == ("SCALAR", pygltflib.FLOAT)
+    assert np.array_equal(arrays["_WATER_DEPTH"][:, 0], DEPTH)
+    assert len(arrays["POSITION"]) == len(VERTICES)
+    colour = gltf.accessors[primitive.attributes.COLOR_0]
+    assert (colour.type, colour.componentType, colour.normalized) == (
+        "VEC4",
+        pygltflib.UNSIGNED_BYTE,
+        True,
+    )
+
+
+def test_glb_face_field_is_unwelded(tmp_path):
+    depth = Field(
+        name="water_depth", unit="m", values=np.array([1.0, 3.0]), association="face"
+    )
+    package, artifact = _export(_with_fields(depth), tmp_path / "pkg")
+
+    gltf, _, arrays = _read_glb(package, artifact)
+
+    assert len(arrays["POSITION"]) == 3 * len(FACES)
+    assert arrays["indices"].ravel().tolist() == list(range(3 * len(FACES)))
+    assert arrays["_WATER_DEPTH"][:, 0].tolist() == [1.0] * 3 + [3.0] * 3
+    low, high = _linear_colour("viridis", 0.0), _linear_colour("viridis", 1.0)
+    assert arrays["COLOR_0"].tolist() == [low] * 3 + [high] * 3
+    x, y, z = gltf.nodes[0].translation
+    positions = arrays["POSITION"] + [x, y, z]
+    # y-up (x, y, z) back to z-up (x, -z, y).
+    z_up = np.column_stack([positions[:, 0], -positions[:, 2], positions[:, 1]])
+    assert z_up == pytest.approx(VERTICES[FACES].reshape(-1, 3), abs=1e-3)
+    assert artifact.placement.bounds == BOUNDS
+
+
+# A quarter turn about z: local east becomes north.
+QUARTER_TURN = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+
+
+def _rotated_mesh():
+    """A Mesh whose root transform turns local vertices onto VERTICES."""
+    mesh = _mesh(vertices=VERTICES @ QUARTER_TURN)
+    mesh.transform.affine[:3, :3] = QUARTER_TURN
+    return mesh
+
+
+def _model_frame(attribute):
+    """Model (u, v, w) of a y-up node-frame vector: (x, -z, y)."""
+    x, y, z = attribute.T
+    return np.column_stack([x, -z, y])
+
+
+@pytest.mark.parametrize("rotated", [False, True])
+def test_glb_vector_field(tmp_path, rotated):
+    velocity = _velocity()
+    mesh = _rotated_mesh() if rotated else _mesh()
+    package, artifact = _export(_with_fields(velocity, mesh=mesh), tmp_path / "pkg")
+
+    gltf, primitive, arrays = _read_glb(package, artifact)
+
+    assert gltf.accessors[primitive.attributes._VELOCITY].type == "VEC3"
+    a, b, c = velocity.values.T
+    # Root transform first (local (a, b, c) becomes (-b, a, c) when turned),
+    # then y-up as POSITION: (east, up, -north).
+    expected = np.column_stack([-b, c, -a] if rotated else [a, c, -b])
+    assert np.array_equal(arrays["_VELOCITY"], expected)
+    model = np.column_stack([-b, a, c]) if rotated else velocity.values
+    assert np.array_equal(_model_frame(arrays["_VELOCITY"]), model)
+    assert artifact.placement.bounds == BOUNDS
+    magnitude = np.linalg.norm(velocity.values, axis=1)
+    assert artifact.rendering.value_range == [magnitude.min(), magnitude.max()]
+    assert artifact.rendering.unit == "m/s"
+    assert arrays["COLOR_0"][0].tolist() == _linear_colour("viridis", 0.0)
+    assert arrays["COLOR_0"][-1].tolist() == _linear_colour("viridis", 1.0)
+
+
+@pytest.mark.parametrize("rotated", [False, True])
+def test_glb_vector_with_a_non_finite_component_is_invalid_as_a_whole(
+    tmp_path, rotated
+):
+    velocity = _velocity()
+    velocity.values[1, 1] = np.nan
+    mesh = _rotated_mesh() if rotated else _mesh()
+    package, artifact = _export(_with_fields(velocity, mesh=mesh), tmp_path / "pkg")
+
+    _, _, arrays = _read_glb(package, artifact)
+
+    assert arrays["_VELOCITY"][1].tolist() == [0.0, 0.0, 0.0]
+    assert arrays["COLOR_0"][:, 3].tolist() == [255, 0, 255, 255]
+    valid = np.delete(velocity.values, 1, axis=0)
+    magnitude = np.linalg.norm(valid, axis=1)
+    assert artifact.rendering.value_range == [magnitude.min(), magnitude.max()]
+
+
+def test_glb_vector_component(tmp_path):
+    velocity = _velocity()
+    package, artifact = _export(
+        _with_fields(velocity, _depth()), tmp_path / "pkg", field="velocity:v"
+    )
+
+    gltf, primitive, arrays = _read_glb(package, artifact)
+
+    assert "_VELOCITY" not in arrays and "_WATER_DEPTH" not in arrays
+    assert gltf.accessors[primitive.attributes._VELOCITY_V].type == "SCALAR"
+    assert np.array_equal(arrays["_VELOCITY_V"][:, 0], velocity.values[:, 1])
+    assert artifact.rendering.field == "velocity:v"
+    assert artifact.rendering.attribute == "_VELOCITY_V"
+    assert artifact.rendering.value_range == [1.0, 10.0]
+
+
+def test_glb_vector_component_is_taken_in_the_model_frame(tmp_path):
+    velocity = _velocity()
+    mesh = _with_fields(velocity, mesh=_rotated_mesh())
+    package, artifact = _export(mesh, tmp_path / "pkg", field="velocity:u")
+
+    _, _, arrays = _read_glb(package, artifact)
+
+    # East after the quarter turn is minus the local second component.
+    assert np.array_equal(arrays["_VELOCITY_U"][:, 0], -velocity.values[:, 1])
+
+
+def test_glb_single_field_is_taken_by_its_full_name(tmp_path):
+    depth = _depth()
+    depth.name = "depth:max"
+
+    _, artifact = _export(_with_fields(depth), tmp_path / "pkg")
+
+    assert artifact.rendering.field == "depth:max"
+    assert artifact.rendering.attribute == "_DEPTH_MAX"
+    with pytest.raises(ValueError, match="no field named 'depth'"):
+        _export(_with_fields(_depth(), mesh=_mesh()), tmp_path / "x", field="depth:max")
+
+
+def test_glb_refuses_an_empty_field_name(tmp_path):
+    depth = _depth()
+    depth.name = ""
+
+    with pytest.raises(ValueError, match="its name is empty"):
+        _export(_with_fields(depth), tmp_path / "pkg")
+    assert not any(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("rotated", [False, True])
+def test_glb_vec2_field(tmp_path, rotated):
+    values = np.array([[0.0, 0.0], [3.0, 4.0], [np.nan, 1.0], [6.0, 8.0]])
+    flow = Field(name="flow", unit="m2/s", values=values, dim=2, association="vertex")
+    mesh = _rotated_mesh() if rotated else _mesh()
+    package, artifact = _export(_with_fields(flow, mesh=mesh), tmp_path / "pkg")
+
+    gltf, primitive, arrays = _read_glb(package, artifact)
+
+    accessor = gltf.accessors[primitive.attributes._FLOW]
+    assert (accessor.type, accessor.componentType) == ("VEC2", pygltflib.FLOAT)
+    a, b = np.where(np.isfinite(values).all(axis=1)[:, None], values, 0.0).T
+    # Model frame (east, north): the quarter turn makes local (a, b) (-b, a).
+    expected = np.column_stack([-b, a] if rotated else [a, b])
+    assert np.array_equal(arrays["_FLOW"], expected)
+    assert artifact.rendering.value_range == [0.0, 10.0]
+    assert artifact.rendering.attribute == "_FLOW"
+    assert arrays["COLOR_0"][0].tolist() == _linear_colour("viridis", 0.0)
+    assert arrays["COLOR_0"][1].tolist() == _linear_colour("viridis", 0.5)
+    assert arrays["COLOR_0"][2].tolist() == [0, 0, 0, 0]
+    assert arrays["COLOR_0"][3].tolist() == _linear_colour("viridis", 1.0)
+
+
+def test_glb_vec2_component(tmp_path):
+    flow = Field(
+        name="flow", values=np.arange(8.0).reshape(4, 2), dim=2, association="vertex"
+    )
+    mesh = _with_fields(flow, mesh=_rotated_mesh())
+
+    package, artifact = _export(mesh, tmp_path / "pkg", field="flow:u")
+
+    _, _, arrays = _read_glb(package, artifact)
+    assert np.array_equal(arrays["_FLOW_U"][:, 0], -flow.values[:, 1])
+
+
+def test_glb_vector_field_above_three_components_needs_a_component(tmp_path):
+    flow = Field(name="flow", values=np.zeros((4, 4)), dim=4, association="vertex")
+
+    with pytest.raises(ValueError, match="needs a component, for example 'flow:c0'"):
+        _export(_with_fields(flow), tmp_path / "pkg")
+    assert not any(tmp_path.iterdir())
+
+
+def _declare_glb_field(monkeypatch, default, product="mesh", formats=("glb",)):
+    """Give the test Dataset one export entry with a ``field`` default."""
+    entry = {
+        "product": product,
+        "options": {"field": {"formats": list(formats), "default": default}},
+    }
+    monkeypatch.setattr(datasets.terrain_surface_mesh, "export_capabilities", [entry])
+
+
+@pytest.mark.parametrize("default", ["velocity", "velocity:v"])
+def test_glb_default_field_from_export_entry(tmp_path, monkeypatch, default):
+    _declare_glb_field(monkeypatch, default)
+    mesh = _with_fields(_depth(), _velocity())
+
+    package, artifact = _export(mesh, tmp_path / "pkg")
+
+    _, _, arrays = _read_glb(package, artifact)
+    attribute = "_" + default.upper().replace(":", "_")
+    assert artifact.rendering.field == default
+    assert artifact.rendering.attribute == attribute
+    assert set(arrays) == {"POSITION", "COLOR_0", attribute, "indices"}
+
+
+@pytest.mark.parametrize(
+    "declare",
+    [
+        dict(default="pressure"),
+        dict(default="velocity", product="raster"),
+        dict(default="velocity", formats=("png",)),
+    ],
+)
+def test_glb_default_field_ignored_when_not_a_field(tmp_path, monkeypatch, declare):
+    _declare_glb_field(monkeypatch, **declare)
+
+    with pytest.raises(
+        ValueError,
+        match=r"field is required for a Mesh with Fields \['water_depth', 'velocity'\]",
+    ):
+        _export(_with_fields(_depth(), _velocity()), tmp_path / "pkg")
+    assert not any(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("dataset_name", ["terrain_surface_mesh", "no_such_dataset"])
+def test_glb_several_fields_without_default_refused(tmp_path, dataset_name):
+    mesh = _with_fields(_depth(), _velocity())
+    mesh.dataset_context.identity.name = dataset_name
+
+    with pytest.raises(ValueError, match=r"Fields \['water_depth', 'velocity'\]"):
+        _export(mesh, tmp_path / "pkg")
+    assert not any(tmp_path.iterdir())
+
+
+def test_glb_explicit_field_wins_over_the_declared_default(tmp_path, monkeypatch):
+    _declare_glb_field(monkeypatch, "velocity")
+    mesh = _with_fields(_depth(), _velocity())
+
+    _, artifact = _export(mesh, tmp_path / "pkg", field="water_depth")
+
+    assert artifact.rendering.attribute == "_WATER_DEPTH"
+
+
+def test_glb_default_field_of_a_dataset_without_products(tmp_path, monkeypatch):
+    # city_flat_mesh has no product parameter; its single entry names none.
+    dataset = datasets.city_flat_mesh
+    entry = {"options": {"field": {"formats": ["glb"], "default": "velocity"}}}
+    monkeypatch.setattr(dataset, "export_capabilities", [entry])
+    mesh = Mesh(vertices=VERTICES, faces=FACES, transform=Transform(srs="EPSG:3006"))
+    mesh = _with_fields(_depth(), _velocity(), mesh=_attach(mesh, dataset))
+    assert "product" not in mesh.dataset_context.request.parameters
+
+    _, artifact = _export(mesh, tmp_path / "pkg")
+
+    assert artifact.rendering.field == "velocity"
+    assert artifact.rendering.attribute == "_VELOCITY"
+
+
+@pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
+def test_glb_nan_is_transparent(tmp_path, bad):
+    values = np.array([1.0, bad, 2.0, 3.0])
+    package, artifact = _export(_with_fields(_depth(values)), tmp_path / "pkg")
+
+    gltf, primitive, arrays = _read_glb(package, artifact)
+
+    assert arrays["_WATER_DEPTH"][:, 0].tolist() == [1.0, 0.0, 2.0, 3.0]
+    assert arrays["COLOR_0"][:, 3].tolist() == [255, 0, 255, 255]
+    assert arrays["COLOR_0"][1].tolist() == [0, 0, 0, 0]
+    material = gltf.materials[primitive.material]
+    assert material.alphaMode == "MASK"
+    assert material.pbrMetallicRoughness.metallicFactor == 0
+    # The range is taken from the finite values, not the 0.0 written for them.
+    assert artifact.rendering.value_range == [1.0, 3.0]
+
+
+def test_glb_with_finite_values_is_opaque_and_not_metallic(tmp_path):
+    package, artifact = _export(_with_fields(_depth()), tmp_path / "pkg")
+
+    gltf, primitive, arrays = _read_glb(package, artifact)
+
+    assert (arrays["COLOR_0"][:, 3] == 255).all()
+    [material] = gltf.materials
+    assert primitive.material == 0
+    assert material.alphaMode == "OPAQUE"
+    assert material.pbrMetallicRoughness.metallicFactor == 0
+    assert material.pbrMetallicRoughness.roughnessFactor == 1
+    assert gltf.extensionsUsed == [] and material.extensions == {}
+
+
+def test_glb_without_fields_has_no_material_or_colours(tmp_path):
+    package, artifact = _export(_mesh(), tmp_path / "pkg")
+
+    gltf, primitive, arrays = _read_glb(package, artifact)
+
+    assert set(arrays) == {"POSITION", "indices"}
+    assert primitive.material is None and gltf.materials == []
+    assert len(gltf.accessors) == len(gltf.bufferViews) == 2
+
+
+@pytest.mark.parametrize("bad", [np.nan, np.inf])
+def test_glb_refuses_a_field_with_no_finite_values(tmp_path, bad):
+    with pytest.raises(ValueError, match="no finite values"):
+        _export(_with_fields(_depth(np.full(4, bad))), tmp_path / "pkg")
+    assert not any(tmp_path.iterdir())
+
+
+def test_glb_refuses_values_beyond_float32(tmp_path):
+    values = np.array([0.0, 1e39, 1.0, 2.0])
+
+    with pytest.raises(ValueError, match="beyond float32"):
+        _export(_with_fields(_depth(values)), tmp_path / "pkg")
+    assert not any(tmp_path.iterdir())
+
+
+def test_glb_colour_range_ends(tmp_path):
+    values = np.array([-1.0, 0.5, 1.5, 3.0])
+    package, artifact = _export(
+        _with_fields(_depth(values)),
+        tmp_path / "pkg",
+        value_range=(0.5, 1.5),
+        colormap="magma",
+    )
+
+    _, _, arrays = _read_glb(package, artifact)
+
+    low, high = _linear_colour("magma", 0.0), _linear_colour("magma", 1.0)
+    assert arrays["COLOR_0"].tolist() == [low, low, high, high]
+    # Linear, not sRGB: magma's dark end is darker than its sRGB bytes.
+    srgb = matplotlib.colormaps["magma"](1.0, bytes=True)
+    assert high[:3] != list(srgb[:3])
+    assert arrays["_WATER_DEPTH"][:, 0].tolist() == values.tolist()
+
+
+def test_glb_constant_field_takes_the_low_colour(tmp_path):
+    package, artifact = _export(_with_fields(_depth(np.full(4, 2.0))), tmp_path / "pkg")
+
+    _, _, arrays = _read_glb(package, artifact)
+
+    assert artifact.rendering.value_range == [2.0, 2.0]
+    assert arrays["COLOR_0"].tolist() == [_linear_colour("viridis", 0.0)] * 4
+
+
+def test_glb_default_rendering(tmp_path):
+    _, artifact = _export(_with_fields(_depth()), tmp_path / "pkg")
+
+    assert artifact.rendering == MeshRendering(
+        field="water_depth",
+        unit="m",
+        value_range=[0.0, 2.0],
+        colormap="viridis",
+        attribute="_WATER_DEPTH",
+    )
+
+
+@pytest.mark.parametrize(
+    "field_unit, hint, expected", [("cm", "m", "cm"), ("", "m", "m"), ("", None, None)]
+)
+def test_glb_unit_defaults_to_the_field_then_the_view_hint(
+    tmp_path, field_unit, hint, expected
+):
+    mesh = _with_fields(_depth(unit=field_unit))
+    mesh.dataset_context.presentation.view_hints = (
+        None if hint is None else {"value_units": hint}
+    )
+
+    _, artifact = _export(mesh, tmp_path / "pkg")
+
+    assert artifact.rendering.unit == expected
+
+
+def test_glb_explicit_options_are_recorded(tmp_path):
+    _, artifact = _export(
+        _with_fields(_depth()),
+        tmp_path / "pkg",
+        field="water_depth",
+        colormap="magma",
+        value_range=(0, 5),
+        unit="cm",
+    )
+
+    assert artifact.rendering == MeshRendering(
+        field="water_depth",
+        unit="cm",
+        value_range=[0.0, 5.0],
+        colormap="magma",
+        attribute="_WATER_DEPTH",
+    )
+
+
+def test_glb_field_name_is_sanitized_for_the_attribute(tmp_path):
+    depth = _depth()
+    depth.name = "water depth.max"
+
+    _, artifact = _export(_with_fields(depth), tmp_path / "pkg")
+
+    assert artifact.rendering.field == "water depth.max"
+    assert artifact.rendering.attribute == "_WATER_DEPTH_MAX"
+
+
+@pytest.mark.parametrize("name", ["pkg", "pkg.dtccpkg"])
+def test_glb_rendering_keys(tmp_path, name):
+    package = _with_fields(_depth(unit="")).export(
+        tmp_path / name, canonical=True, format="glb", unit=None
+    )
+    if name.endswith(".dtccpkg"):
+        with zipfile.ZipFile(package.path) as archive:
+            manifest = json.loads(archive.read("manifest.json"))
+    else:
+        manifest = json.loads(package.manifest_path.read_text())
+    [derived] = [a for a in manifest["artifacts"] if a["role"] == "derived"]
+
+    assert derived["rendering"] == {
+        "field": "water_depth",
+        "unit": "m",
+        "value_range": [0.0, 2.0],
+        "colormap": "viridis",
+        "attribute": "_WATER_DEPTH",
+    }
+
+
+def test_glb_rendering_keeps_a_null_unit(tmp_path):
+    mesh = _with_fields(_depth(unit=""))
+    mesh.dataset_context.presentation.view_hints = None
+    package, _ = _export(mesh, tmp_path / "pkg")
+
+    manifest = json.loads(package.manifest_path.read_text())
+    [derived] = [a for a in manifest["artifacts"] if a["role"] == "derived"]
+
+    assert "unit" in derived["rendering"] and derived["rendering"]["unit"] is None
+
+
+@pytest.mark.parametrize(
+    "option, value",
+    [
+        ("field", "water_depth"),
+        ("field", "velocity:u"),
+        ("colormap", "magma"),
+        ("value_range", (0.0, 1.0)),
+        ("unit", "K"),
+        ("band", 1),
+    ],
+)
+@pytest.mark.parametrize("name", ["pkg", "pkg.dtccpkg"])
+def test_glb_options_without_field_raise(tmp_path, option, value, name):
+    with pytest.raises(ValueError, match=f"^{option} applies"):
+        _export(_mesh(), tmp_path / name, **{option: value})
+    assert not any(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(
+    "options, message",
+    [
+        ({"field": "pressure"}, "no field named 'pressure'"),
+        ({"field": "velocity:x"}, "has no component 'x'"),
+        ({"field": "velocity"}, None),
+        (
+            {"field": "water_depth", "colormap": "no-such-map"},
+            "colormap must name a matplotlib colormap",
+        ),
+        (
+            {"field": "water_depth", "value_range": (2.0, 1.0)},
+            "value_range must be two finite ordered",
+        ),
+        (
+            {"field": "water_depth", "value_range": (0.0, np.nan)},
+            "value_range must be two finite ordered",
+        ),
+        ({"band": 0}, 'band applies to format="png", not "glb"'),
+        ({"field": "water_depth", "unit": 3}, "unit"),
+    ],
+)
+def test_glb_bad_options_raise_before_writing(tmp_path, options, message):
+    mesh = _with_fields(_depth(), _velocity())
+    if message is None:
+        # Several Fields need field=; a valid one then exports.
+        with pytest.raises(ValueError, match="field is required"):
+            _export(mesh, tmp_path / "first")
+        _export(mesh, tmp_path / "second", **options)
+        return
+
+    with pytest.raises(ValueError, match=message):
+        _export(mesh, tmp_path / "pkg", **options)
+    assert not any(tmp_path.iterdir())
+
+
+def test_glb_refuses_a_field_without_vertex_or_face_association(tmp_path):
+    total = Field(name="total", values=np.array([1.0]), association="geometry")
+
+    with pytest.raises(ValueError, match="a GLB takes a vertex or face Field"):
+        _export(_with_fields(total), tmp_path / "pkg")
+    assert not any(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("name", ["pkg", "pkg.dtccpkg"])
+def test_glb_field_package_reloads_and_reexports(tmp_path, name):
+    options = dict(field="velocity:w", colormap="magma", unit="km/h")
+    mesh = _with_fields(_depth(), _velocity("face", count=len(FACES)))
+    _, first = _export(mesh, tmp_path / f"first-{name}", **options)
+
+    restored = load_model_package(tmp_path / f"first-{name}")
+    _, second = _export(restored, tmp_path / f"second-{name}", **options)
+
+    assert [item.name for item in restored.fields] == ["water_depth", "velocity"]
+    assert second.rendering == first.rendering
+    assert second.rendering.attribute == "_VELOCITY_W"
+    assert second.placement == first.placement
+    assert second.sha256 == first.sha256
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        (),
+        (_depth(np.array([0.0, np.nan, 1.0, 2.0])),),
+        (_velocity("face", 2),),
+        (Field(name="flow", values=np.ones((4, 2)), dim=2, association="vertex"),),
+    ],
+)
+def test_glb_buffer_views_are_four_byte_aligned(tmp_path, fields):
+    package, artifact = _export(_with_fields(*fields), tmp_path / "pkg")
+
+    gltf, _, _ = _read_glb(package, artifact)
+
+    assert len(gltf.bufferViews) == 2 + 2 * bool(fields)
+    for view in gltf.bufferViews:
+        assert view.byteOffset % 4 == 0 and view.byteLength % 4 == 0

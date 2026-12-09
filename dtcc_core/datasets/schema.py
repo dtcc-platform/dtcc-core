@@ -170,6 +170,28 @@ class RasterRendering(DatasetSchemaModel):
         return value
 
 
+class MeshRendering(DatasetSchemaModel):
+    """How a GLB artifact's vertex colours were produced from a Field.
+
+    ``attribute`` is the glTF vertex attribute holding the raw values of
+    ``field``; ``COLOR_0`` maps them through ``colormap`` over
+    ``value_range``. Every key is required, ``unit`` may be null.
+    """
+
+    field: str
+    unit: str | None
+    value_range: Annotated[list[FiniteFloat], Field(min_length=2, max_length=2)]
+    colormap: str
+    attribute: str = Field(pattern=r"^_[A-Z0-9_]+$")
+
+    @field_validator("value_range")
+    @classmethod
+    def _ordered(cls, value: list[float]) -> list[float]:
+        if value[0] > value[1]:
+            raise ValueError("value_range must be ordered [low, high]")
+        return value
+
+
 class DatasetArtifact(DatasetSchemaModel):
     """Concrete file inside an exported or published dataset package."""
 
@@ -192,7 +214,7 @@ class DatasetArtifact(DatasetSchemaModel):
     placement: RasterPlacement | MeshPlacement | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-    rendering: RasterRendering | None = Field(
+    rendering: RasterRendering | MeshRendering | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 

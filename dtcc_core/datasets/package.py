@@ -20,6 +20,7 @@ from dtcc_core.datasets.schema import (
     DatasetContext,
     DatasetManifest,
     MeshPlacement,
+    MeshRendering,
     RasterPlacement,
     RasterRendering,
 )
@@ -172,7 +173,10 @@ def export_model_package(
 
     Canonical format="glb" writes a map-placed GLB of a Mesh, the only type
     that admits it, in a projected CRS. Positions are float32 relative to the
-    placement origin recorded in the manifest. Legacy packages refuse glb.
+    placement origin recorded in the manifest. On a Mesh with Fields, field
+    selects the Field written as a raw vertex attribute and as colours, which
+    colormap, value_range and unit control as for PNG; band does not apply.
+    Legacy packages refuse glb.
     """
     options = dict(
         field=field, band=band, colormap=colormap, value_range=value_range, unit=unit
@@ -199,7 +203,7 @@ def export_model_package(
     given = [name for name, value in options.items() if value is not None]
     if given:
         raise ValueError(
-            f"{', '.join(given)} applies to canonical PNG/GeoTIFF packages; "
+            f"{', '.join(given)} applies to canonical PNG/GeoTIFF/GLB packages; "
             "pass canonical=True"
         )
 
@@ -318,7 +322,7 @@ def _write_directory_package(
                 )
             )
         elif mesh_artifact is not None:
-            placement = _write_glb_artifact(artifact_path, *mesh_artifact)
+            placement = _write_glb_artifact(artifact_path, *mesh_artifact[:3])
         else:
             _write_artifact(obj, artifact_path, artifact_format, crs=_crs_value(obj))
 
@@ -373,6 +377,8 @@ def _write_directory_package(
                     artifact.placement = placement
                 if raster_artifact is not None:
                     artifact.rendering = raster_artifact[1]
+                if mesh_artifact is not None:
+                    artifact.rendering = mesh_artifact[3]
     manifest_path = package_dir / "manifest.json"
     manifest_path.write_text(
         manifest.model_dump_json(indent=2) + "\n", encoding="utf-8"
@@ -436,17 +442,40 @@ def _write_raster_artifact(path: Path, fmt: str, raster, rendering: RasterRender
     )
 
 
-def _prepare_glb_artifact(obj):
-    """Return the mesh in its exported frame and the CRS of a canonical GLB.
+def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
+    """Return the mesh, CRS, extra vertex attributes and rendering of a GLB.
 
-    An empty mesh, non-finite vertices and a mesh without a projected CRS
-    raise before anything is written.
+    The mesh is in its exported frame. Without Fields the GLB is geometry
+    only, with no attributes and no rendering. Otherwise one Field, selected
+    by ``field`` as for PNG, is written as a raw float32 attribute
+    ``_<NAME>`` and as ``COLOR_0``, mapped through ``colormap`` over
+    ``value_range`` (as for PNG) with sRGB converted to linear. Without
+    ``field`` the only Field is taken by its full name; with several Fields,
+    the glb ``field`` default of the Dataset's export entry, if it names one.
+    ``unit`` defaults to the Field's unit, then to the Dataset's
+    ``value_units`` view hint, else null. A face Field unwelds the mesh: each
+    triangle gets its own three vertices carrying its value. A whole
+    2- or 3-component Field is coloured by its magnitude; three components
+    are stored in glTF's y-up node frame, as POSITION is, and two stay
+    ``(east, north)`` in the model frame. Non-finite values are written as 0.0 with
+    ``COLOR_0`` alpha 0; a vector with any non-finite component is written
+    as 0.0 in every component. An empty mesh, non-finite vertices, a mesh without a
+    projected CRS and an option that does not apply raise before anything is
+    written.
     """
+    import re
+
+    import matplotlib
     import numpy as np
     from pyproj import CRS
 
     from ..io.geojson import exported_coordinates, resolve_source_crs
+    from ..io.meshes import _Z_UP_TO_Y_UP
+    from ..model import Mesh
+    from ..model.geometry.field_slice import _field_labels, _field_rows
 
+    if band is not None:
+        raise ValueError('band applies to format="png", not "glb"')
     mesh = exported_coordinates(obj)
     if len(mesh.vertices) == 0 or len(mesh.faces) == 0:
         raise ValueError("Cannot write an empty Mesh as a canonical GLB")
@@ -457,17 +486,144 @@ def _prepare_glb_artifact(obj):
         raise ValueError(
             f"Canonical GLB export requires a projected CRS in metres, not {crs!r}"
         )
-    return mesh, crs
+    if not mesh.fields:
+        options = dict(
+            field=field, colormap=colormap, value_range=value_range, unit=unit
+        )
+        given = [name for name, value in options.items() if value is not None]
+        if given:
+            raise ValueError(
+                f"{', '.join(given)} applies to a GLB of a Mesh with Fields; "
+                "this Mesh has none"
+            )
+        return mesh, crs, {}, None
+
+    names = [item.name for item in mesh.fields]
+    if field is None and len(names) > 1:
+        field = _glb_field_default(obj, names)
+    if field is None:
+        if len(names) > 1:
+            raise ValueError(f"field is required for a Mesh with Fields {names}")
+        # The only Field is taken by its full name, even one containing ":".
+        field = name = names[0]
+        separator = component = ""
+    elif not isinstance(field, str):
+        raise ValueError(f"field must be a string, got {type(field).__name__}")
+    else:
+        name, separator, component = field.partition(":")
+    if not field:
+        raise ValueError("A GLB attribute is named after the Field; its name is empty")
+    if name not in names:
+        raise ValueError(f"Mesh has no field named {name!r}.")
+    item = mesh.fields[names.index(name)]
+    counts = {"vertex": len(mesh.vertices), "face": len(mesh.faces)}
+    if item.association not in counts:
+        raise ValueError(
+            f"Field '{name}' has association {item.association!r}; "
+            "a GLB takes a vertex or face Field"
+        )
+    linear = obj.transform.affine[:3, :3]
+    linear = None if np.array_equal(linear, np.eye(3)) else linear
+    rows = _field_rows(item, counts[item.association], item.association, linear)
+    labels = _field_labels(item).get(f"{name}_components", [])
+    if separator:
+        if component not in labels:
+            raise ValueError(f"Field '{name}' has no component {component!r}.")
+        rows = rows[:, [labels.index(component)]]
+    elif item.dim > 3:
+        raise ValueError(
+            f"Field '{name}' is a vector Field and needs a component, "
+            f"for example '{name}:{labels[0]}'."
+        )
+    finite = np.isfinite(rows)
+    if (np.abs(rows[finite]) > np.finfo(np.float32).max).any():
+        raise ValueError(f"Field '{name}' has values beyond float32, as a GLB stores")
+    valid = finite.all(axis=1)
+    if not valid.any():
+        raise ValueError("Cannot colour a Field with no finite values as a GLB")
+    # A row with any non-finite component is invalid as a whole.
+    values = np.where(valid[:, None], rows, 0.0)
+    # A whole 2- or 3-component Field is coloured by its magnitude.
+    scalar = values[:, 0] if values.shape[1] == 1 else np.linalg.norm(values, axis=1)
+    colormap = _colormap(colormap)
+    value_range = _value_range(value_range, scalar[valid].min(), scalar[valid].max())
+    if unit is None:
+        hints = obj.dataset_context.presentation.view_hints or {}
+        unit = item.unit or hints.get("value_units")
+    attribute = "_" + re.sub(r"[^A-Z0-9_]", "_", field.upper())
+    rendering = MeshRendering(
+        field=field,
+        unit=unit,
+        value_range=value_range,
+        colormap=colormap,
+        attribute=attribute,
+    )
+
+    low, high = value_range
+    if high > low:
+        scaled = np.clip((scalar - low) / (high - low), 0.0, 1.0)
+    else:
+        scaled = np.zeros_like(scalar)
+    srgb = matplotlib.colormaps[colormap](scaled)[:, :3]
+    linear_rgb = np.where(
+        srgb <= 0.04045, srgb / 12.92, ((srgb + 0.055) / 1.055) ** 2.4
+    )
+    colours = np.zeros((len(rows), 4), dtype=np.uint8)
+    colours[valid, :3] = np.rint(linear_rgb[valid] * 255)
+    colours[valid, 3] = 255
+    if values.shape[1] == 3:
+        # A whole 3-component vector is stored in the node frame, as POSITION
+        # is; a 2-component one stays (east, north) in the model frame.
+        values = values @ _Z_UP_TO_Y_UP.T
+    raw = values.astype(np.float32)
+    if item.association == "face":
+        faces = np.asarray(mesh.faces)
+        mesh = Mesh(
+            vertices=np.asarray(mesh.vertices)[faces].reshape(-1, 3),
+            faces=np.arange(faces.size).reshape(-1, 3),
+        )
+        raw, colours = np.repeat(raw, 3, axis=0), np.repeat(colours, 3, axis=0)
+    return mesh, crs, {attribute: raw, "COLOR_0": colours}, rendering
 
 
-def _write_glb_artifact(path: Path, mesh, crs: str) -> MeshPlacement:
-    """Write ``mesh`` as GLB and return its placement in ``crs``."""
+def _glb_field_default(obj, names):
+    """Return the glb ``field`` default of ``obj``'s Dataset export entry.
+
+    The entry is the one for the requested product. Returns None when there
+    is no such entry or default, or the default names none of ``names``.
+    """
+    from .registry import get_dataset
+
+    try:
+        context = obj.dataset_context
+        entries = get_dataset(context.identity.name).export_capabilities
+        product = context.request.parameters.get("product")
+    except (AttributeError, KeyError):
+        return None
+    for entry in entries:
+        option = entry.get("options", {}).get("field", {})
+        default = option.get("default")
+        if (
+            entry.get("product") == product
+            and "glb" in option.get("formats", ())
+            and isinstance(default, str)
+            and default.partition(":")[0] in names
+        ):
+            return default
+    return None
+
+
+def _write_glb_artifact(path: Path, mesh, crs: str, attributes) -> MeshPlacement:
+    """Write ``mesh`` with extra vertex ``attributes`` as GLB.
+
+    Returns the placement in ``crs``.
+    """
     import numpy as np
     from rasterio.warp import transform_bounds
 
     from ..io.meshes import _save_gltf_mesh
 
-    origin = _save_gltf_mesh(mesh, path)
+    origin = _save_gltf_mesh(mesh, path, attributes)
     vertices = np.asarray(mesh.vertices, dtype=np.float64)
     low, high = vertices.min(axis=0), vertices.max(axis=0)
     return MeshPlacement(
@@ -486,9 +642,6 @@ def _prepare_raster_artifact(obj, fmt, field, band, colormap, value_range, unit)
     Every option is checked against what it applies to, so a bad option
     raises before anything is written.
     """
-    import numbers
-
-    import matplotlib
     import numpy as np
 
     from ..io.raster import valid_pixels
@@ -574,10 +727,7 @@ def _prepare_raster_artifact(obj, fmt, field, band, colormap, value_range, unit)
         data = raster.data
         if data.ndim == 3:
             data = data[..., rendering["band"]]
-        colormap = "viridis" if colormap is None else colormap
-        if not isinstance(colormap, str) or colormap not in matplotlib.colormaps:
-            raise ValueError(f"colormap must name a matplotlib colormap: {colormap!r}")
-        rendering["colormap"] = colormap
+        rendering["colormap"] = _colormap(colormap)
     valid = valid_pixels(data, raster.nodata)
     if not valid.any():
         raise ValueError("Cannot render a Raster with no valid pixels as a PNG")
@@ -590,23 +740,38 @@ def _prepare_raster_artifact(obj, fmt, field, band, colormap, value_range, unit)
                 "PNG rendering needs integer values within [-2**53, 2**53], "
                 "the range float64 holds exactly"
             )
-        if value_range is None:
-            value_range = [float(low), float(high)]
-        else:
-            if (
-                not isinstance(value_range, list | tuple)
-                or len(value_range) != 2
-                or not all(
-                    isinstance(value, numbers.Real) and not isinstance(value, bool)
-                    for value in value_range
-                )
-                or not all(math.isfinite(value) for value in value_range)
-                or value_range[0] > value_range[1]
-            ):
-                raise ValueError("value_range must be two finite ordered numbers")
-            value_range = [float(value) for value in value_range]
-        rendering["value_range"] = value_range
+        rendering["value_range"] = _value_range(value_range, low, high)
     return raster, RasterRendering(**rendering)
+
+
+def _colormap(colormap):
+    """Return ``colormap``, viridis by default, refusing unknown names."""
+    import matplotlib
+
+    colormap = "viridis" if colormap is None else colormap
+    if not isinstance(colormap, str) or colormap not in matplotlib.colormaps:
+        raise ValueError(f"colormap must name a matplotlib colormap: {colormap!r}")
+    return colormap
+
+
+def _value_range(value_range, low, high):
+    """Return ``value_range`` as two floats, ``[low, high]`` by default."""
+    import numbers
+
+    if value_range is None:
+        return [float(low), float(high)]
+    if (
+        not isinstance(value_range, list | tuple)
+        or len(value_range) != 2
+        or not all(
+            isinstance(value, numbers.Real) and not isinstance(value, bool)
+            for value in value_range
+        )
+        or not all(math.isfinite(value) for value in value_range)
+        or value_range[0] > value_range[1]
+    ):
+        raise ValueError("value_range must be two finite ordered numbers")
+    return [float(value) for value in value_range]
 
 
 def _valid_bounds(bounds: list[float]) -> bool:
@@ -872,15 +1037,16 @@ def _export_canonical_package(obj, path, supplemental_format, validate_schema, o
     _validate_attributes(
         obj.dataset_context.model_dump(mode="python"), max_depth=exchange.MAX_DEPTH
     )
-    raster_artifact = None
+    raster_artifact = mesh_artifact = None
     if supplemental_format in ("png", "tif"):
         raster_artifact = _prepare_raster_artifact(obj, supplemental_format, **options)
+    elif supplemental_format == "glb":
+        mesh_artifact = _prepare_glb_artifact(obj, **options)
     elif any(value is not None for value in options.values()):
         given = ", ".join(name for name, value in options.items() if value is not None)
         raise ValueError(
-            f'{given} applies to canonical format="png" or format="tif" only'
+            f'{given} applies to canonical format="png", "tif" or "glb" only'
         )
-    mesh_artifact = _prepare_glb_artifact(obj) if supplemental_format == "glb" else None
     data = exchange.dumps(
         obj, validate_schema=validate_schema
     )  # Fail before touching the destination.
