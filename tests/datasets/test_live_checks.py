@@ -432,3 +432,51 @@ def test_a_number_field_that_turns_boolean_fails():
     roads.attributes["osm_way_id"] = [True] * 12
     problems = checks.check_road_network(roads, BBOX)
     assert any("'osm_way_id' on road edges has type bool" in p for p in problems)
+
+
+def test_the_run_summary_shows_what_changed(tmp_path):
+    """A failed check reaches the workflow's run summary with its problems."""
+    import importlib.util
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    problems = checks.check_point_cloud(_point_cloud_in_wgs84(_point_cloud()), BBOX)
+    problems += ["field 'andamal1' missing from 18 of 18 buildings"]
+    case = tmp_path / "test_case.py"
+    case.write_text(
+        f"def test_dataset_live():\n"
+        f"    problems = {problems!r}\n"
+        f"    assert not problems, {checks.failure_message(problems, 'LM')!r}\n",
+        encoding="utf-8",
+    )
+    report = tmp_path / "live-results.xml"
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            str(case),
+            f"--junitxml={report}",
+            f"--rootdir={tmp_path}",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        check=False,
+    )
+
+    script = root / "scripts/summarize_live_tests.py"
+    spec = importlib.util.spec_from_file_location("summarize_live_tests", script)
+    summarizer = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(summarizer)
+    row = next(
+        line
+        for line in summarizer.summarize(report).splitlines()
+        if "test_dataset_live" in line
+    )
+    assert "point cloud CRS is EPSG:4326, expected EPSG:3006" in row
+    assert "field 'andamal1' missing from 18 of 18 buildings" in row

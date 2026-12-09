@@ -185,7 +185,4 @@ def test_dataset_live(case: LiveDatasetCase) -> None:
     if reason:
         pytest.skip(f"{case.id} ({case.upstream}): {reason}")
     problems = case.check(result, SMALL_BBOX)
-    assert not problems, (
-        f"{case.id} ({case.upstream}) no longer looks right:\n- "
-        + "\n- ".join(problems)
-    )
+    assert not problems, checks.failure_message(problems, case.upstream)

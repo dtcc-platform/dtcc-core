@@ -35,6 +35,15 @@ DESO_CODE = re.compile(r"^\d{4}[A-C]\d{4}$")
 Bbox = Sequence[float]
 
 
+def failure_message(problems: Sequence[str], upstream: str) -> str:
+    """Join the problems into one line, problems first.
+
+    The workflow's run summary shows only the first line of a failure,
+    shortened to 200 characters, so what changed has to come first.
+    """
+    return f"{'; '.join(problems)} (upstream: {upstream})"
+
+
 def crs_problems(found: str | None, what: str) -> list[str]:
     """Report a recorded CRS that is not EPSG:3006; an unrecorded one passes."""
     if not found:
