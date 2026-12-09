@@ -106,8 +106,9 @@ For documented ERA5 coverage, strict mode does not verify server availability.
 `location` accepts `(x, y)`, `(x, y, z)`, a `Point`, or a `Bounds`. Z is ignored.
 Bounds use their horizontal center before reprojection. Coordinates use `crs`,
 which defaults to SWEREF99 TM (`EPSG:3006`), including when `crs=None`. Both APIs
-receive WGS84 longitude/latitude; returned Points use the requested CRS. A Point's
-embedded CRS does not override `crs`. Apply any local affine transform first.
+receive WGS84 longitude/latitude; returned Points use the requested CRS. A Point
+with a non-empty `transform.srs` must match `crs` (a mismatch raises
+`ValueError`). Apply any local affine transform first.
 
 `start` is included and `end` excluded. ISO strings, Python datetimes and NumPy
 datetime64 values follow `TimeSeries` normalization: aware inputs convert to UTC,

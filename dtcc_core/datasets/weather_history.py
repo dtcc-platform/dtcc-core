@@ -70,6 +70,30 @@ class _WeatherHistoryQueryArgs(BaseModel):
     api_key: str | None = Field(None, exclude=True, repr=False)
     _wgs84: tuple[float, float] = PrivateAttr()
 
+    @model_validator(mode="before")
+    @classmethod
+    def _check_point_crs(cls, values):
+        if not isinstance(values, Mapping):
+            return values
+        location = values.get("location")
+        if isinstance(location, Point) and location.transform.srs.strip():
+            try:
+                point_crs = CRS.from_user_input(location.transform.srs)
+            except Exception as exc:
+                raise ValueError("Invalid Point CRS") from exc
+            raw_crs = values.get("crs")
+            try:
+                request_crs = CRS.from_user_input(
+                    "EPSG:3006" if raw_crs is None else raw_crs
+                )
+            except Exception:
+                return values
+            if point_crs != request_crs:
+                raise ValueError(
+                    f"Point CRS ({location.transform.srs}) conflicts with crs ({request_crs.to_string()})"
+                )
+        return values
+
     @field_validator("location", mode="before")
     @classmethod
     def _location(cls, value):

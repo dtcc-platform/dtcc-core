@@ -358,6 +358,30 @@ def test_smhi_default_sweref_point_and_bounds_select_same_station(server):
         )
 
 
+def test_point_crs_must_match_request_crs(server):
+    wgs84_point = Point(x=18.05, y=59.34)
+    wgs84_point.transform.srs = "EPSG:4326"
+    with pytest.raises(ValueError, match="conflicts with crs"):
+        datasets.weather_history(
+            source="open_meteo",
+            location=wgs84_point,
+            start="2020-01-01",
+            end="2020-01-02",
+        )
+    with pytest.raises(ValueError, match="conflicts with crs"):
+        datasets.weather_history.availability(
+            source="smhi", location=wgs84_point, max_distance_m=5_000
+        )
+    bad_point = Point(x=18.05, y=59.34)
+    bad_point.transform.srs = "not-a-crs"
+    with pytest.raises(ValueError, match="Invalid Point CRS"):
+        history(location=bad_point)
+    assert not server[1]
+
+    matched = history(location=wgs84_point, crs="epsg:4326")
+    assert matched.attributes["crs"] == "EPSG:4326"
+
+
 @pytest.mark.parametrize("coverage", ["catalog", "period"])
 def test_smhi_requires_temporal_coverage_for_every_parameter(server, coverage):
     if coverage == "catalog":
