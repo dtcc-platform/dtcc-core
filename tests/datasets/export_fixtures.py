@@ -152,6 +152,30 @@ def _deso(variant, directory):
     return deso
 
 
+def _statistical_localities(variant, directory):
+    root = Object(id="statistical_localities", attributes={"year": 2025})
+    root.transform.srs = "EPSG:3006"
+    if variant == "empty":
+        return root
+    if variant != "populated":
+        _unknown(variant)
+    child = Object(
+        id="1480TC108",
+        attributes={
+            "code": "1480TC108",
+            "name": "Göteborg",
+            "population": 684932,
+            "year": 2025,
+            "land_area_ha": 21500.0,
+        },
+    )
+    child.add_geometry(
+        MultiSurface(surfaces=[Surface(vertices=_square(X0, Y0))]), GeometryType.LOD0
+    )
+    root.add_child(child)
+    return root
+
+
 def _footprints(variant, directory):
     if variant == "empty":
         return FootprintCollection()
@@ -484,6 +508,7 @@ PRODUCTS = {
     ("space_syntax", None): _roads,
     **{(name, None): _vehicles for name in TRANSIT},
     ("deso", None): _deso,
+    ("statistical_localities", None): _statistical_localities,
     ("healthcare_facilities", None): _healthcare_facilities,
     ("smoke", "field"): _smoke("field"),
     ("smoke", "slice"): _smoke("slice"),
