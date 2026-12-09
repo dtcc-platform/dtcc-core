@@ -172,22 +172,26 @@ def export_model_package(
     recorded unit. An option that does not apply raises before anything is
     written.
 
-    Canonical format="glb" writes a map-placed GLB of a Mesh, a
-    BuildingCollection, a City or a PointCloud, the types that admit it, in a
-    projected CRS. Positions are float32 relative to the placement origin
-    recorded in the manifest. A Mesh with both negative (ground) and non-negative face
-    markers is split into ``terrain`` and ``buildings`` child nodes of the
-    root. A BuildingCollection gives one child node per building with LOD1,
-    LOD2 or LOD3 MultiSurface geometry, named by the building id, with the id
-    and the attributes as node extras; the manifest warnings count the
+    Canonical format="glb" writes a placed GLB of a Mesh, a
+    BuildingCollection, a City, a PointCloud or a StreamlineCollection, the
+    types that admit it, in a projected CRS. Positions are float32 relative
+    to the placement origin recorded in the manifest. A Mesh with both
+    negative (ground) and non-negative face markers is split into
+    ``terrain`` and ``buildings`` child nodes of the root. A
+    BuildingCollection gives one child node per building with LOD1, LOD2 or
+    LOD3 MultiSurface geometry, named by the building id, with the id and
+    the attributes as node extras; the manifest warnings count the
     buildings left out. A City gives a ``terrain`` child node with its
     terrain mesh, then a ``buildings`` child node holding those building
     nodes. A PointCloud of at most 2,000,000 points gives one POINTS
     primitive, with its classification and intensity as raw attributes and
-    colours from its classes. On a Mesh with Fields, field selects the Field
-    written as a raw vertex attribute and as colours, which colormap,
-    value_range and unit control as for PNG; band does not apply. Legacy
-    packages refuse glb.
+    colours from its classes. A StreamlineCollection gives one LINES
+    primitive of its lines of two or more vertices; the manifest warnings
+    count the others. On a Mesh or StreamlineCollection with Fields, field
+    (else the only Field, else the glb ``field`` default of the Dataset's
+    export entry) selects the Field written as a raw vertex attribute and
+    as colours, which colormap, value_range and unit control as for PNG;
+    band does not apply. Legacy packages refuse glb.
     """
     options = dict(
         field=field, band=band, colormap=colormap, value_range=value_range, unit=unit

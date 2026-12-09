@@ -120,9 +120,10 @@ class RasterPlacement(DatasetSchemaModel):
 class MeshPlacement(DatasetSchemaModel):
     """Placement of a GLB artifact whose positions are relative to ``origin``.
 
-    ``origin`` is ``[x, y, z]`` in ``crs`` with z up, ``bounds`` the vertex
-    envelope ``[min x, min y, min z, max x, max y, max z]`` in ``crs`` and
-    ``bounds_wgs84`` its longitude/latitude envelope
+    ``origin`` is ``[x, y, z]`` in ``crs`` with z up, ``bounds`` the envelope
+    ``[min x, min y, min z, max x, max y, max z]`` in ``crs`` of the drawn
+    vertices (those that triangles or written line segments use, or every
+    point) and ``bounds_wgs84`` its longitude/latitude envelope
     ``[min lon, min lat, max lon, max lat]``.
     """
 

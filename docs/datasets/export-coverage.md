@@ -6,8 +6,8 @@ GeoJSON, a map-placed PNG, a GeoTIFF or a placed GLB (binary glTF 2.0). This
 page lists what each product supports, shows the calls, and describes what a
 consumer reads.
 
-A [sandbox example](../../sandbox/web_map/README.md) draws one package of each web
-family on a Leaflet map.
+A [sandbox example](../../sandbox/web_map/README.md) draws GeoJSON and PNG
+packages on a Leaflet map.
 
 ## Coverage
 
@@ -118,8 +118,8 @@ may end in `.dtccpkg` for an archive; any other path gives a directory.
 `format="png"` and `format="tif"` apply to products whose Web formats column
 lists them. Their options are `field`, `band`, `colormap`, `value_range` and
 `unit`. `format="glb"` takes the same options except `band`, and only for a
-Mesh or streamlines that carry Fields. An option that does not apply to the chosen format
-raises before anything is written.
+Mesh or streamlines that carry Fields. An option that does not apply to the
+chosen format raises before anything is written.
 `format="geojson"` or `format="glb"` on a product without that web format
 raises as well.
 
@@ -136,14 +136,14 @@ A package is a directory or a `.dtccpkg` archive with:
   canonical model: the GeoJSON, PNG, GeoTIFF or GLB requested.
   A GeoJSON artifact records `crs` `EPSG:4326` and its WGS84 `bounds`. A PNG
   or GeoTIFF artifact records `placement` and `rendering` instead, and a GLB
-  artifact records `placement`, plus `rendering` when it carries a Field, each
-  with `crs` and `bounds` null.
+  artifact records `placement`, plus `rendering` when it carries a Field; for
+  both, the entry's own `crs` and `bounds` are null.
 
-  The derived artifact is a map view, not a second copy of the model. GeoJSON
+  The derived artifact is a web view, not a second copy of the model. GeoJSON
   carries no mesh connectivity, and simulation products become point and line
   samples. GeoJSON can substantially increase package size, export time and
   parsing cost; the overhead depends on the data. Leave out `format=` when no
-  map view is needed.
+  web view is needed.
   Attached time series remain in `artifacts/model.dtcc`; the GeoJSON map view
   omits them and leaves the source model unchanged.
 - A printable city tiles package always includes multiple artifacts with role
@@ -207,114 +207,125 @@ size and SHA-256 digest before use.
 
 `terrain_surface_mesh` with `product="mesh"`, `city_surface_mesh`,
 `city_flat_mesh`, `buildings`, `city`, `point_cloud` and `smoke` with
-`product="streamlines"` offer it. Export needs a non-empty mesh, or a building
-with LOD1, LOD2 or LOD3 MultiSurface geometry (for a City, a terrain mesh or
-such a building), or a point cloud of at most 2,000,000 points, or a
-streamline of two or more vertices, finite vertices and a projected CRS;
-otherwise it raises before anything is written.
+`product="streamlines"` offer it. Besides the point cap and the Field errors
+below, export raises before anything is written when there is nothing to draw,
+a vertex is not finite, there is no projected CRS, or the streamlines drawn
+are not all 3-D with the same Fields.
 
-1. The manifest entry has `format` `glb`, `media_type` `model/gltf-binary`,
-   `data_kind` `mesh`, and `crs` and `bounds` null. `placement` holds `crs`,
-   `origin` `[x, y, z]` and `bounds` `[minx, miny, minz, maxx, maxy, maxz]` in
-   that CRS with z up, and `bounds_wgs84`. A GLB of a Mesh or streamlines
-   without Fields, or of a point cloud, has no `rendering`.
-2. The file is glTF 2.0 binary in metres, right-handed and y-up:
-   `(x, y, z) = (east - Ox, up - Oz, -(north - Oy))` for origin `O`. One node
-   carries the mesh; its `translation` is the origin in that y-up frame, and
-   POSITION is float32 relative to it. Indices are uint32 triangles; there are
-   no normals. A mesh with both ground faces (negative markers) and other
-   faces, as `city_surface_mesh` and `city_flat_mesh` have, is split: the
-   root node keeps the translation and has no mesh, and its two children,
-   `terrain` then `buildings`, each have their own mesh relative to it.
-   Vertices on wall bottoms are written in both, so a viewer with its own
-   terrain can hide `terrain`. A vertex that no face uses is written in
-   neither part. `placement` `bounds` and `bounds_wgs84` cover the vertices
-   that faces use; `origin` is only the reference point of the positions. A
-   Mesh written as a single node keeps vertices that no face uses in the
-   file, so the file's own extent can exceed `placement.bounds`.
-   A `buildings` GLB has one child node per building, in collection order,
-   each with its own mesh relative to the root. Its `name` is the building id
-   and its `extras`, which three.js copies to `userData`, hold `id` and the
-   building attributes, keys sorted; `id` is the building id, also when an
-   attribute is named `id`. Read the id from `userData.id`: `GLTFLoader`
-   sanitizes node names (it replaces whitespace and drops `[ ] . : /`), and
-   `userData.name` is the attribute `name` when a building has one. Each
-   building is meshed from the first of LOD3, LOD2 and LOD1 that is a
-   MultiSurface, without its semantic regions. A building without one, or
-   whose mesh has no triangles, is left out of the GLB and stays in the
-   canonical model; the manifest's `warnings` then say how many of the
-   buildings have no LOD1, LOD2 or LOD3 MultiSurface geometry to mesh.
-   A `city` GLB has up to two children of the root, named as in a split
-   mesh: `terrain`, the mesh of the first terrain whose mesh has triangles,
-   as one node whatever its markers, when there is one; then `buildings`,
-   which has no mesh and holds the building nodes exactly as a `buildings`
-   GLB has them, when at least one building is written. `placement` covers
-   both. A City has no Field colouring. Trees, other City children, other
-   terrains and terrain rasters are not written, and no warning names them.
-   A `point_cloud` GLB has one node with one POINTS primitive (mode 0): no
-   indices, no normals and no material, one vertex per point. `placement`
-   covers every point. A classification and an intensity, one value per point,
-   are written raw as float32 `_CLASSIFICATION` and `_INTENSITY`, exact for
-   integers up to 2^24 (16,777,216); three.js exposes them lowercased, as
-   `geometry.attributes._classification` and `_intensity`. With a
-   classification, `COLOR_0` (normalized RGBA8, linear RGB, alpha 255) gives
-   each point the colour of its ASPRS LAS 1.4 standard class, for example
-   ground `#a0522d`, building `#e6cc79`, water `#1e88e5`, rail `#212121` and
-   bridge deck `#3949ab` in sRGB; any other class value, such as 8 or 12
-   (reserved in LAS 1.4), is cyan `#00bcd4`. Without one there is no
-   `COLOR_0`. `GLTFLoader` draws the points with a `PointsMaterial` that uses
-   the vertex colours, one pixel wide. Return numbers are not written. A point
-   cloud takes no Field options.
-   A streamlines GLB has one node with one LINES primitive (mode 1): the
-   vertices of every line, in line order, and uint32 indices in pairs
-   `(i, i + 1)` that join consecutive vertices of one line and never two
-   lines; no normals. `GLTFLoader` draws it as a `LineSegments`, unlit, and
-   WebGL draws lines one pixel wide. Positions take the CRS and frame the
-   GeoJSON of the same streamlines takes, always with z: `include_z` and
-   `axes` do not apply. Every line of two or more vertices needs 3-D
-   vertices and the same Fields in the same order (name, `dim`, association
-   and unit). A line with fewer than two vertices is left out of the GLB and
-   stays in the canonical model; the manifest's `warnings` then say how many
-   of the streamlines have fewer than two vertices. `placement` `bounds` and
-   `bounds_wgs84` cover the vertices that written segments use.
-3. Load it with three.js `GLTFLoader`. GLBs in the same CRS line up when each
-   is offset by one shared origin: subtract one file's root translation, or
-   `placement.origin` mapped to `[x, z, -y]`. Use flat shading or
-   `computeVertexNormals()`.
-4. A Mesh or streamlines with Fields carry one of them: the one `field=`
-   names, else the only one, else the glb `field` default of the Dataset's
-   export entry for the product (`speed` for smoke's streamlines). With
-   several Fields and no such default, export raises and lists the Fields.
-   `"name:component"` selects one component of a vector Field. The values of
-   a streamline vertex Field are joined in line order over the lines drawn.
-   The raw values are a float32 vertex attribute `_<NAME>`, the selection
-   uppercased with characters outside `A-Z`, `0-9` and `_` replaced by `_`
-   (`water_depth` gives `_WATER_DEPTH`, `velocity:u` gives `_VELOCITY_U`).
-   three.js exposes it lowercased, as `geometry.attributes._water_depth`. It
-   is SCALAR, or VEC2 or VEC3 for a whole two- or three-component Field. A
-   VEC3 is stored in the node frame, as POSITION is: `(east, up, -north)`, so
-   the model's `(u, v, w)` is `(x, -z, y)` of the attribute. A VEC2 stays in
-   the model frame, `(east, north)`. A component selected with
-   `"name:component"` is taken in the model frame (`u` is east). A face Field
-   is unwelded: each triangle has its own three vertices carrying the face
-   value.
-5. `COLOR_0` holds the colours, normalized RGBA8 in linear RGB: the values (the
-   magnitude of a VEC2 or VEC3) map through `colormap` over `value_range`, clamped, as
-   for PNG. The mesh has one material, non-metallic (`metallicFactor` 0,
-   `roughnessFactor` 1), so the colours show as they are. Alpha is the
-   validity mask: a non-finite value is written as 0.0 in `_<NAME>` with
-   alpha 0 (a vector with any non-finite component as 0.0 in all of them), and
-   the material's `alphaMode` is then `MASK`, so the surface around those
-   vertices is not drawn. A GLB without Fields has no material. Lines never
-   have a material: they are drawn unlit and coloured from `COLOR_0`. A
-   segment that touches a vertex with a non-finite value is left out of the
-   indices; the vertex stays, with 0.0 and alpha 0. When no segment is left,
-   export raises.
-6. `rendering` records `field`, `unit`, `value_range` and `colormap`, all four
-   always present, for a legend, and `attribute`, the `_<NAME>` written. The
-   default `value_range` is the finite values' minimum and maximum. `unit`
-   defaults to the Field's unit; when that is empty, to the Dataset's
-   `value_units` view hint; else it is null.
+The manifest entry has `format` `glb`, `media_type` `model/gltf-binary`,
+`data_kind` `mesh`, and `crs` and `bounds` null. `placement` holds `crs`, as
+pyproj spells it (`EPSG:3006`); `origin` `[Ox, Oy, Oz]` and `bounds` `[minx,
+miny, minz, maxx, maxy, maxz]` in that CRS, z up; and `bounds_wgs84` `[minlon,
+minlat, maxlon, maxlat]`. `bounds` covers what is drawn: the vertices that
+triangles or written line segments use, or every point. A Mesh written as one
+node keeps vertices no triangle uses, and lines keep those of segments left
+out, so the file's own extent can exceed `bounds`.
+
+The file is glTF 2.0 binary in metres, y-up: `(x, y, z)` is `(east, up,
+-north)`. One root node has the translation `[Ox, Oz, -Oy]`, the origin, and
+every POSITION is float32 relative to it. A rotation of +90 degrees about x
+returns the scene to z-up. Float32 steps by about 0.5 m at 6.4e6 m, so it
+cannot hold SWEREF 99 TM coordinates: zero the root translation and place the
+scene with `placement.origin`. Layers in the same CRS line up when each is
+placed by its own origin. Heights are absolute; `city_flat_mesh` has z = 0
+everywhere. On a map with 3D terrain, take the terrain from Core's terrain
+raster (`terrain_surface_mesh` with `product="raster"`, `format="tif"`) and
+hide the `terrain` node:
+`gltf.scene.getObjectByName("terrain").visible = false`.
+
+| Model | Under the root | Primitive | Attributes besides POSITION |
+|---|---|---|---|
+| Mesh | nothing: the root holds the mesh | TRIANGLES | with a Field (see below): `COLOR_0`, `_<NAME>` |
+| Mesh with ground and other faces | `terrain`, `buildings` | TRIANGLES | as Mesh, in each node |
+| BuildingCollection | one node per building | TRIANGLES | none |
+| City | `terrain`, then `buildings` holding one node per building | TRIANGLES | none |
+| PointCloud | nothing | POINTS | `_CLASSIFICATION`, `_INTENSITY`, `COLOR_0`, when present |
+| StreamlineCollection | nothing | LINES | with a Field: `COLOR_0`, `_<NAME>` |
+
+There are no normals; `GLTFLoader` shades triangles flat. A Mesh with one
+marker per face, some negative (ground) and some not, as `city_surface_mesh`
+and `city_flat_mesh` have, is split: `terrain` holds the faces with negative
+markers and `buildings` the others; vertices along wall bottoms are in both. A
+City's `terrain` is its first terrain mesh with triangles, as one node. Its
+other children, such as trees and further terrains, and terrain rasters are
+not written, and no warning names them. A node with nothing to hold is absent.
+
+Each building node, in collection order, is named by the building id. Its
+`extras`, which three.js copies to `userData`, hold the building attributes,
+keys sorted, and `id`, the building id even when an attribute is named `id`.
+Read the id from `userData.id`: `GLTFLoader` sanitizes node names, and an
+attribute `name` overrides `userData.name`. A building node is a Mesh, so a
+raycast hit's `object.userData.id` names the picked building; a raycast also
+hits hidden nodes, so in a City cast against the `buildings` node. The id is
+the footprint source's `id` property when it has one; when several buildings
+share it, each gets `#<n>` added, and the attribute `source_id` keeps the
+shared value unless the source already set one. Otherwise the id is a random
+UUID made when the Dataset runs: the model and its re-exports keep it, but it
+differs between two runs, and so between `buildings` and `city`. Match such
+buildings on a source identifier among the attributes, such as
+`objektidentitet` in the default `LM` footprints, which several footprints can
+share. A building is meshed from the first of LOD3, LOD2 and LOD1 that is a
+MultiSurface, without its semantic regions. One without, or whose mesh has no
+triangles, is left out, and the manifest's `warnings` count those buildings.
+
+A point cloud has one vertex per point and no indices. `_CLASSIFICATION` and
+`_INTENSITY` hold its raw values when it has them; with a classification,
+`COLOR_0` gives each class its ASPRS LAS 1.4 colour (in sRGB, ground
+`#a0522d`, building `#e6cc79`, water `#1e88e5`; a class outside the standard
+set is cyan `#00bcd4`). Export refuses more than 2,000,000 points
+(`point_count_within_cap`). `GLTFLoader` draws points one pixel wide unless
+the viewer sets a size.
+
+Streamlines have uint32 index pairs `(i, i + 1)` joining consecutive vertices
+of one line, never two lines. `GLTFLoader` makes a `LineSegments`, which WebGL
+draws one pixel wide. A streamline with fewer than two vertices is left out,
+and the manifest's `warnings` count those streamlines.
+
+A Mesh or streamlines with Fields carry one: the one `field=` names, else the
+only one, else the product's glb `field` default (`speed` for streamlines);
+otherwise export raises and lists the Fields. It also raises for an unknown
+Field or component, a Field of more than three components without a component,
+an association other than vertex or face on a Mesh, or vertex on streamlines,
+and values beyond float32. Its raw values are the float32 attribute `_<NAME>`:
+the selection in upper case, each character outside `A-Z0-9_` replaced by `_`
+(`velocity:u` gives `_VELOCITY_U`). `GLTFLoader` lowercases custom attribute
+names: `_ELEVATION` arrives as `geometry.attributes._elevation`. The attribute
+is SCALAR; a whole two-component Field is VEC2 `(east, north)`, and a whole
+three-component Field is VEC3 in the glTF frame, so the model's `(u, v, w)` is
+`(x, -z, y)` of the attribute; a component chosen with `"name:component"` is
+taken in the model frame (`u` is east). float32, here and for points, holds
+integers exactly up to 2^24. The raw values allow recolouring and picking.
+
+`COLOR_0` is normalized RGBA8 in linear RGB: the value (a vector's magnitude)
+mapped through `colormap` over `value_range`, as for PNG. Triangles with
+colours have a lit, non-metallic, fully rough material, so the scene's lights
+shade them; for colours that match the legend exactly, use an unlit material.
+Points and lines have no material, and three.js draws them unlit. A face Field
+is unwelded, three vertices per triangle. A non-finite value is written as 0.0
+in every component, with alpha 0: a mesh's material then has `alphaMode`
+`MASK`, which hides the surface around that vertex, and a line segment that
+touches it is left out. Export raises when no value is finite or no segment is
+left.
+
+`rendering` holds `field`, `unit`, `value_range` and `colormap`, always all
+four, for a legend, and `attribute`, the `_<NAME>` written; a GLB without a
+Field has none. `value_range` defaults to the finite minimum and maximum, and
+`unit` to the Field's unit, then the Dataset's `value_units` view hint, else
+null.
+
+To load it in three.js, with `entry` the GLB's manifest entry, `url` the GLB,
+`scene` a z-up scene and `ref` one `[x, y, z]` shared by every layer:
+
+```js
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+const gltf = await new GLTFLoader().loadAsync(url);
+gltf.scene.children[0].position.set(0, 0, 0); // the root holds the origin
+gltf.scene.rotation.x = Math.PI / 2; // y-up to z-up: (east, north, up)
+const [x, y, z] = entry.placement.origin;
+gltf.scene.position.set(x - ref[0], y - ref[1], z - ref[2]);
+scene.add(gltf.scene);
+```
 
 ## Reader compatibility
 
@@ -325,7 +336,9 @@ keys, null when they do not apply; a derived artifact with values for them, as
 a GeoJSON artifact has, is also an addition. Packages without these additions
 load unchanged. Readers that predate them reject a package that carries them,
 with their existing validation errors, so enriched packages are not backward
-compatible.
+compatible. The mesh `placement` and `rendering` of a GLB artifact are a later
+addition of the same kind: readers that accept a raster `placement` but
+predate GLB reject them.
 
 ## Dataset-level GeoJSON
 
