@@ -38,7 +38,7 @@ except ImportError:
 
 
 SCB_DESO_WFS_URL = "https://geodata.scb.se/geoserver/stat/wfs"
-SCB_PXWEB_API_BASE_URL = "https://api.scb.se/OV0104/v1/doris/sv/ssd/START"
+SCB_PXWEB_API_BASE_URL = "https://statistikdatabasen.scb.se/api/v2/tables"
 SCB_DESO_SUPPORTED_YEARS = (2018, 2025)
 SCB_MAX_VALUES = 110_000
 DESO_AGE_BANDS = ("-4", *(f"{age}-{age + 4}" for age in range(5, 80, 5)), "80-")
@@ -66,7 +66,7 @@ SCB_API_REQUEST_HEADERS = {
 
 _STATISTIC_QUERIES = {
     "population": {
-        "url": f"{SCB_PXWEB_API_BASE_URL}/BE/BE0101/BE0101Y/FolkmDesoAldKon",
+        "url": f"{SCB_PXWEB_API_BASE_URL}/TAB6574/data",
         "year_values": tuple(range(2018, 2026)),
         "fields": [
             {
@@ -82,7 +82,7 @@ _STATISTIC_QUERIES = {
         ],
     },
     "households": {
-        "url": f"{SCB_PXWEB_API_BASE_URL}/BE/BE0101/BE0101Y/HushallDesoTyp",
+        "url": f"{SCB_PXWEB_API_BASE_URL}/TAB6568/data",
         "year_values": tuple(range(2018, 2026)),
         "fields": [
             {
@@ -97,7 +97,7 @@ _STATISTIC_QUERIES = {
         ],
     },
     "cars": {
-        "url": f"{SCB_PXWEB_API_BASE_URL}/TK/TK1001/TK1001Z/PersBilarDesoN",
+        "url": f"{SCB_PXWEB_API_BASE_URL}/TAB6589/data",
         "year_values": (2024, 2025),
         "fields": [
             {
@@ -125,7 +125,7 @@ _STATISTIC_QUERIES = {
         ],
     },
     "employment": {
-        "url": f"{SCB_PXWEB_API_BASE_URL}/AM/AM0210/AM0210G/ArRegDesoStatusN",
+        "url": f"{SCB_PXWEB_API_BASE_URL}/TAB6680/data",
         "year_values": (2020, 2021, 2022, 2023, 2024),
         "fields": [
             {
@@ -182,9 +182,11 @@ for _topic, _base, _dimension, _codes in (
 
 
 def fetch_deso_control_table(codes: Sequence[str], year: int, topic: str) -> dict:
-    """Return the SCB request and response for population or household controls.
+    """Return archived SCB selections and data rows for population or households.
 
-    Large selections retain each raw request and response in `batches`, alongside
+    The `request` records the selection as `query` items with an `item` filter.
+    The `http_request` contains the method, URL parameters and JSON body sent to
+    `url`. For large selections, `batches` holds the individual calls, alongside
     the combined selection and rows in `request` and `response`.
     """
     categories = {"population": "age", "households": "household_types"}
@@ -199,14 +201,25 @@ def fetch_deso_control_table(codes: Sequence[str], year: int, topic: str) -> dic
     regions = list(
         dict.fromkeys(_scb_deso_region_code(code, statistic_year) for code in codes)
     )
-    batches = list(_query_scb_batches(url, regions, statistic_year, columns, topic))
+    batches = [
+        {
+            "request": _control_archive_request(selection),
+            "http_request": {"method": "POST", **request},
+            "response": response,
+        }
+        for selection, request, response in _query_scb_batches(
+            url, regions, statistic_year, columns, topic
+        )
+    ]
     if len(batches) == 1:
         return {"url": url, **batches[0]}
     response = dict(batches[0]["response"]) if batches else {}
     response["data"] = [row for batch in batches for row in batch["response"]["data"]]
     archive = {
         "url": url,
-        "request": _scb_payload(regions, statistic_year, columns),
+        "request": _control_archive_request(
+            {"Region": regions, **columns, "Tid": [str(statistic_year)]}
+        ),
         "response": response,
     }
     if batches:
@@ -221,8 +234,7 @@ def _selection_columns(fields):
     }
 
 
-def _scb_payload(regions, year, columns):
-    selections = {"Region": regions, **columns, "Tid": [str(year)]}
+def _control_archive_request(selections):
     return {
         "query": [
             {"code": code, "selection": {"filter": "item", "values": values}}
@@ -235,20 +247,30 @@ def _scb_payload(regions, year, columns):
 def _query_scb_batches(url, regions, year, columns, name):
     batch_size = SCB_MAX_VALUES // prod(map(len, columns.values()))
     for start in range(0, len(regions), batch_size):
-        payload = _scb_payload(regions[start : start + batch_size], year, columns)
-        yield {
-            "request": payload,
-            "response": _post_scb_statistic(url, payload, name, year),
+        selections = {
+            "Region": regions[start : start + batch_size],
+            **columns,
+            "Tid": [str(year)],
         }
+        request = {
+            "params": {"lang": "sv", "outputFormat": "json-px"},
+            "json": {
+                "selection": [
+                    {"variableCode": code, "valueCodes": values}
+                    for code, values in selections.items()
+                ]
+            },
+        }
+        yield selections, request, _post_scb_statistic(url, request, name, year)
 
 
-def _post_scb_statistic(url, payload, name, year):
+def _post_scb_statistic(url, request, name, year):
     try:
         response = requests.post(
             url,
-            json=payload,
             headers=SCB_API_REQUEST_HEADERS,
             timeout=_scb_request_timeout(),
+            **request,
         )
         response.raise_for_status()
         data = response.json()
@@ -500,12 +522,13 @@ def _query_scb_statistics(url, region_codes, year, fields):
     }
     data = {name: {} for name in names.values()}
     regions = list(dict.fromkeys(region_codes))
-    for batch in _query_scb_batches(
+    for _, _, payload in _query_scb_batches(
         url, regions, year, columns, ", ".join(names.values())
     ):
-        payload = batch["response"]
         response_keys = [
-            item["code"] for item in payload.get("columns", []) if item["type"] == "d"
+            item["code"]
+            for item in payload.get("columns", [])
+            if item["type"] in ("d", "t")
         ] or ["Region", *dimensions, "Tid"]
         region_idx = response_keys.index("Region")
         indices = [response_keys.index(name) for name in varying]
@@ -629,6 +652,8 @@ def _geometry_vintage(year: int) -> int:
 
 def _scb_deso_region_code(code: str, year: int) -> str:
     code = str(code)
+    if any(marker in code for marker in "*?()"):
+        raise ValueError(f"Expected a literal DeSO code, got {code!r}.")
     suffixed = code.endswith("_DeSO2025")
     if _geometry_vintage(year) == 2018:
         if suffixed:
