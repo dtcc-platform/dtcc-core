@@ -1,20 +1,28 @@
 """Estimate car travel times to the fastest of a set of destinations."""
 
 import re
-from collections import defaultdict
 from heapq import heapify, heappop, heappush
 from itertools import chain
 
 import numpy as np
 
+from ...common.osm import implies_oneway
 from ...model import RoadNetwork
 from ..register import register_model_method
+from ._topology import (
+    _edge_lines,
+    _reversed_graph,
+    _road_arrays,
+    _snap_points,
+    _xy,
+)
 from .modes import _ACCESS_TAGS, _edge_allowed, _tag
 
 _SPEED = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*(mph|km/h|kmh|kph)?")
 _FORWARD = {"yes", "true", "1", "1.0"}
 _REVERSE = {"-1", "-1.0", "reverse"}
 _BOTH = {"no", "false", "0", "0.0"}
+_JUNCTION_SNAP_DISTANCE_M = 0.01
 _Path = tuple[np.ndarray, ...]
 
 
@@ -41,7 +49,8 @@ def car_travel_time(
         is used. Each point is projected onto its nearest driveable edge,
         using the lowest edge index for unrelated spatial ties. Coincident
         edges with the same graph endpoints share a snap position. Travel time
-        starts and ends at the projections.
+        starts and ends at the projections. Projections within 1 cm along an
+        edge from a junction use that junction.
     default_speed_kmh : float, default 50.0
         Positive fallback speed for edges without a usable ``maxspeed_kmh``
         or ``maxspeed`` value. Travel time is proportional to the part of the
@@ -65,7 +74,7 @@ def car_travel_time(
 
     Notes
     -----
-    Direction follows ``oneway`` and roundabout tags. Normalized Overpass
+    Direction follows ``oneway``, motorway and roundabout tags. Normalized Overpass
     edges keep their stored orientation, including edges already reversed by
     the loader. Speeds are static and the graph models edge directions only.
     See ``docs/road-network-travel-time.md`` for the full input contract.
@@ -106,7 +115,9 @@ def car_travel_time(
         )
     directions = [_edge_direction(roads.attributes, i) for i in selected]
     points = np.concatenate((starts, destinations))
-    projections = _snap_points(lines, edges, points, max_snap_distance_m)
+    projections = _snap_points(
+        lines, edges, points, max_snap_distance_m, _JUNCTION_SNAP_DISTANCE_M
+    )
     predecessors, snapped_nodes = _reversed_graph(
         len(vertices), edges, times, directions, len(points), projections, return_paths
     )
@@ -131,18 +142,6 @@ def car_travel_time(
         for _, target, node in solutions
     ]
     return (*results, paths)
-
-
-def _xy(points, name):
-    coordinates = np.asarray(points, dtype=float)
-    if coordinates.shape == (0,):
-        return coordinates.reshape(0, 2)
-    if coordinates.ndim != 2 or coordinates.shape[1] not in (2, 3):
-        raise ValueError(f"{name} must have shape (n, 2) or (n, 3).")
-    xy = coordinates[:, :2]
-    if not np.all(np.isfinite(xy)):
-        raise ValueError(f"{name} must have finite XY coordinates.")
-    return xy
 
 
 def _validate_metric_frame(roads, lines):
@@ -173,27 +172,6 @@ def _validate_metric_frame(roads, lines):
         axis.unit_conversion_factor != 1 for axis in crs.axis_info[:2]
     ):
         raise ValueError("RoadNetwork travel time requires a projected metre CRS.")
-
-
-def _road_arrays(roads):
-    vertices = _xy(roads.vertices, "RoadNetwork vertices")
-    edges = np.asarray(roads.edges)
-    if edges.shape == (0,):
-        edges = np.empty((0, 2), dtype=np.intp)
-    if edges.ndim != 2 or edges.shape[1] != 2:
-        raise ValueError("RoadNetwork edges must have shape (n, 2).")
-    if edges.size and (
-        not np.issubdtype(edges.dtype, np.integer)
-        or np.any(edges < 0)
-        or np.any(edges >= len(vertices))
-    ):
-        raise ValueError("RoadNetwork edges must contain valid vertex indices.")
-    lengths = np.asarray(roads.length, dtype=float)
-    if lengths.shape not in ((0,), (len(edges),)):
-        raise ValueError("RoadNetwork length must be empty or have one value per edge.")
-    if not np.all(np.isfinite(lengths)) or np.any(lengths < 0):
-        raise ValueError("RoadNetwork lengths must be finite and non-negative.")
-    return vertices, edges.astype(np.intp, copy=False), lengths
 
 
 def _drive_edges(roads, edge_count):
@@ -237,7 +215,10 @@ def _edge_speed(attributes, index, default_speed):
 def _edge_direction(attributes, index):
     direction = _tag(attributes, "oneway", index)
     raw = _tag(attributes, "oneway_raw", index)
-    if raw in _BOTH or direction in _BOTH:
+    # A missing raw tag can accompany False in normalized Overpass data.
+    if raw in _BOTH or (
+        direction in _BOTH and (raw is not None or "oneway_raw" not in attributes)
+    ):
         return 0
     if direction in _REVERSE:
         return -1
@@ -245,125 +226,11 @@ def _edge_direction(attributes, index):
         return 1
     if raw in _REVERSE:
         return -1
-    return int(_tag(attributes, "junction", index) == "roundabout")
-
-
-def _edge_lines(vertices, edges, line_models):
-    from shapely import LineString, linestrings
-
-    endpoints = vertices[edges]
-    if not line_models:
-        return linestrings(endpoints)
-
-    lines = []
-    for line, chord in zip(line_models, endpoints, strict=True):
-        xy = _xy(line.vertices, "RoadNetwork linestring vertices")
-        lines.append(LineString(xy if len(xy) >= 2 else chord))
-    return np.asarray(lines, dtype=object)
-
-
-def _snap_points(lines, edges, xy, max_distance):
-    from shapely import STRtree, length, line_locate_point, points
-
-    point_geometries = points(xy)
-    (point_indices, edge_indices), distances = STRtree(lines).query_nearest(
-        point_geometries, return_distance=True
+    return int(
+        implies_oneway(
+            _tag(attributes, "highway", index), _tag(attributes, "junction", index)
+        )
     )
-    if max_distance is not None:
-        keep = distances <= max_distance
-        point_indices, edge_indices = point_indices[keep], edge_indices[keep]
-
-    first_edges = np.full(len(xy), len(edges), dtype=np.intp)
-    np.minimum.at(first_edges, point_indices, edge_indices)
-    snapped_points = np.flatnonzero(first_edges < len(edges))
-    snapped_edges = first_edges[snapped_points]
-    peers = _coincident_edge_peers(lines, edges, np.unique(snapped_edges))
-    extra_points, extra_edges = [], []
-    for point, edge in zip(snapped_points, snapped_edges, strict=True):
-        for peer in peers.get(edge, ()):
-            extra_points.append(point)
-            extra_edges.append(peer)
-    point_indices = np.concatenate(
-        (snapped_points, np.array(extra_points, dtype=np.intp))
-    )
-    edge_indices = np.concatenate((snapped_edges, np.array(extra_edges, dtype=np.intp)))
-
-    matched = lines[edge_indices]
-    # A degenerate line has a single XY position, attached to its start node.
-    offsets = np.zeros(len(matched))
-    nondegenerate = length(matched) > 0
-    fraction = line_locate_point(
-        matched[nondegenerate],
-        point_geometries[point_indices[nondegenerate]],
-        normalized=True,
-    )
-    offsets[nondegenerate] = np.clip(fraction, 0.0, 1.0)
-    return zip(point_indices, edge_indices, offsets, strict=True)
-
-
-def _coincident_edge_peers(lines, edges, nearest_edges):
-    from shapely import equals
-
-    if not len(nearest_edges):
-        return {}
-    endpoints = np.sort(edges, axis=1)
-    groups = {tuple(endpoints[edge]): [] for edge in nearest_edges}
-    for edge, (start, end) in enumerate(endpoints):
-        if (group := groups.get((start, end))) is not None:
-            group.append(edge)
-
-    # Equal lines can be reported at slightly different distances by the
-    # spatial index. Compare their geometry independently of distance ties.
-    peers = {}
-    for edge in nearest_edges:
-        group = groups[tuple(endpoints[edge])]
-        if len(group) > 1:
-            candidates = np.array(
-                [peer for peer in group if peer != edge], dtype=np.intp
-            )
-            peers[edge] = candidates[equals(lines[candidates], lines[edge])]
-    return peers
-
-
-def _reversed_graph(
-    vertex_count, edges, times, directions, point_count, projections, return_paths
-):
-    predecessors = [[] for _ in range(vertex_count)]
-    nodes = [[] for _ in range(point_count)]
-    cuts = defaultdict(list)
-    for point, edge, offset in projections:
-        cuts[edge].append((offset, point))
-
-    for edge, ((start, end), time, direction) in enumerate(
-        zip(edges, times, directions, strict=True)
-    ):
-        last_offset, last_node = 0.0, start
-        for offset, point in chain(sorted(cuts.get(edge, ())), ((1.0, None),)):
-            if offset > last_offset:
-                node = end if offset == 1 else len(predecessors)
-                if offset < 1:
-                    predecessors.append([])
-                piece = (edge, last_offset, offset) if return_paths else None
-                _add_predecessors(
-                    predecessors,
-                    last_node,
-                    node,
-                    (offset - last_offset) * time,
-                    direction,
-                    piece,
-                )
-                last_offset, last_node = offset, node
-            if point is not None:
-                nodes[point].append(last_node)
-    return predecessors, nodes
-
-
-def _add_predecessors(predecessors, start, end, time, direction, piece):
-    if direction >= 0:
-        predecessors[end].append((start, time, piece))
-    if direction <= 0:
-        reverse = (piece[0], piece[2], piece[1]) if piece is not None else None
-        predecessors[start].append((end, time, reverse))
 
 
 def _fastest_destinations(predecessors, destinations, return_paths):

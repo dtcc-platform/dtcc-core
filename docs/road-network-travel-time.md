@@ -68,7 +68,9 @@ print(seconds)  # [36. 18. inf]
   the caller supplies the driveable network. Each point is projected to the
   closest driveable edge in XY. Equal spatial distances favor the first edge.
   Coincident edges with the same graph endpoints are all considered at that
-  position. The method uses edge-aligned line geometry in stored edge order when
+  position. A projection within 1 cm along an edge from a junction uses that
+  junction so centimetre rounding of network vertices preserves access to
+  connecting roads. The method uses edge-aligned line geometry in stored edge order when
   available and straight chords between graph vertices otherwise. Set
   `max_snap_distance_m` to exclude points too far from the network. The default
   allows any snap distance. The estimate covers the trip between projections.
@@ -81,8 +83,9 @@ print(seconds)  # [36. 18. inf]
 - **Direction and connectivity.** `oneway=True` (including `yes` and `1`) admits
   travel in stored edge order. `oneway=-1` admits travel in reverse edge order.
   For Overpass data with normalized `oneway=True`, `oneway_raw=-1` records a
-  direction already applied by the loader. Roundabouts default to one-way and
-  explicit `no` permits both directions. Other edges default to two-way.
+  direction already applied by the loader. Motorways and roundabouts default
+  to one-way. An explicit `no` permits both directions. Other edges, including
+  motorway links, default to two-way.
   Connectivity follows graph vertex indices, including at the endpoints of
   snapped edges. The estimate uses static edge speeds and omits traffic, turns,
   intersection delays, and the distance between a point and its projection.

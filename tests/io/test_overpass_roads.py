@@ -486,6 +486,19 @@ def test_overpass_roads_are_segmented_with_traffic_attributes(monkeypatch):
     assert roads.attrs["source_endpoint"] == "endpoint-2"
 
 
+@pytest.mark.parametrize(
+    ("tags", "expected"),
+    [
+        ({"highway": "motorway"}, True),
+        ({"highway": "motorway", "oneway": "no"}, False),
+        ({"highway": "motorway_link"}, False),
+        ({"junction": "roundabout", "oneway": "no"}, False),
+    ],
+)
+def test_overpass_oneway_defaults(tags, expected):
+    assert overpass._is_oneway(tags) is expected
+
+
 def test_overpass_roads_parse_direct_geometry_payload(monkeypatch):
     def fake_query(query):
         assert "out geom;" in query

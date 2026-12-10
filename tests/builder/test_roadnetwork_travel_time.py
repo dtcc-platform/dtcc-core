@@ -35,6 +35,14 @@ def test_car_travel_time_prefers_faster_road_and_reports_unreachable():
         ({"oneway_raw": ["-1"]}, [np.inf, 30]),
         ({"oneway": [True], "oneway_raw": ["-1"]}, [30, np.inf]),
         ({"junction": ["roundabout"]}, [30, np.inf]),
+        ({"highway": ["motorway"]}, [30, np.inf]),
+        (
+            {"highway": ["motorway"], "oneway": [False], "oneway_raw": [None]},
+            [30, np.inf],
+        ),
+        ({"highway": ["motorway"], "oneway": [False]}, [30, 30]),
+        ({"highway": ["motorway"], "oneway_raw": ["no"]}, [30, 30]),
+        ({"highway": ["motorway_link"]}, [30, 30]),
         (
             {"oneway": [True], "oneway_raw": ["no"], "junction": ["roundabout"]},
             [30, 30],
@@ -144,6 +152,29 @@ def test_car_travel_time_projects_to_unrounded_line_geometry():
     )
     np.testing.assert_array_equal(indices, [0])
     np.testing.assert_allclose(seconds, [0.72])
+
+
+def test_car_travel_time_snaps_a_rounded_start_to_the_shared_junction():
+    roads = RoadNetwork(
+        vertices=np.array([[0, 0], [100, 0], [0, 100]]),
+        edges=np.array([[0, 1], [0, 2]]),
+        attributes={"oneway": [True, False], "maxspeed_kmh": [36, 36]},
+    )
+    roads.add_geometry(
+        MultiLineString(
+            linestrings=[
+                LineString(vertices=np.array([[-0.005, 0], [100, 0]])),
+                LineString(vertices=np.array([[-0.005, 0], [-0.005, 100]])),
+            ]
+        ),
+        GeometryType.MULTILINESTRING,
+    )
+
+    indices, seconds = roads.car_travel_time(
+        [roads.vertices[0], [-0.005, 0], [0.015, 0]], [[-0.005, 100]]
+    )
+    np.testing.assert_array_equal(indices, [0, 0, -1])
+    np.testing.assert_allclose(seconds, [10, 10, np.inf])
 
 
 def test_car_travel_time_uses_both_coincident_directions_at_interior_points():
