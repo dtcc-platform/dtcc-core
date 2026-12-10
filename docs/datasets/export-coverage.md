@@ -254,10 +254,12 @@ gltf.scene.traverse((o) => { if (o.name === "terrain" && !("id" in o.userData)) 
 | PointCloud | nothing | POINTS | `_CLASSIFICATION`, `_INTENSITY`, `COLOR_0`, when present |
 | StreamlineCollection | nothing | LINES | with a Field: `COLOR_0`, `_<NAME>` |
 
-There are no normals; `GLTFLoader` shades triangles flat. A Mesh with one
-marker per face, some negative (ground) and some not, as `city_surface_mesh`
-and `city_flat_mesh` have, is split: `terrain` holds the faces with negative
-markers and `buildings` the others; vertices along wall bottoms are in both. A
+There are no normals; `GLTFLoader` shades triangles flat. A Mesh from
+`city_surface_mesh` or `city_flat_mesh`, the Datasets that declare
+`glb_ground_markers`, with one marker per face, some negative (ground) and
+some not, is split: `terrain` holds the faces with negative markers and
+`buildings` the others; vertices along wall bottoms are in both. Any other
+Mesh is one node, since its markers are free labels. A
 City's `terrain` is its first terrain mesh with triangles, as one node. Its
 other children, such as trees and further terrains, and terrain rasters are
 not written, and no warning names them. A node with nothing to hold is absent.

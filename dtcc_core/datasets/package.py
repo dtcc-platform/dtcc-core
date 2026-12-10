@@ -181,9 +181,10 @@ def export_model_package(
     BuildingCollection, a City, a PointCloud or a StreamlineCollection, the
     types that admit it, in a projected CRS in metres (a compound CRS by its
     horizontal part, with a vertical axis in metres). Positions are float32
-    relative to the placement origin recorded in the manifest. A Mesh with both
-    negative (ground) and non-negative face markers is split into
-    ``terrain`` and ``buildings`` child nodes of the root. A
+    relative to the placement origin recorded in the manifest. A Mesh from a
+    Dataset that declares ``glb_ground_markers``, with both negative (ground)
+    and non-negative face markers, is split into ``terrain`` and
+    ``buildings`` child nodes of the root. A
     BuildingCollection gives one child node per building with LOD1, LOD2 or
     LOD3 MultiSurface geometry, named by the building id, with the id and
     the attributes as node extras; the manifest warnings count the

@@ -122,20 +122,55 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
                 f"StreamlineCollection with Fields; {reason}"
             )
         attributes = _glb_point_attributes(model) if points else {}
-        return _GlbArtifact(
-            geometry.mesh, crs, attributes, None, geometry.parts, geometry.notes
+        mesh, rendering = geometry.mesh, None
+    else:
+        mesh, attributes, rendering = _glb_field_attributes(
+            obj,
+            geometry.mesh,
+            geometry.fields,
+            len(geometry.coordinates),
+            field,
+            colormap,
+            value_range,
+            unit,
         )
-    mesh, attributes, rendering = _glb_field_attributes(
-        obj,
-        geometry.mesh,
-        geometry.fields,
-        len(geometry.coordinates),
-        field,
-        colormap,
-        value_range,
-        unit,
+    parts = _glb_ground_parts(obj, mesh) if isinstance(model, Mesh) else None
+    return _GlbArtifact(
+        mesh, crs, attributes, rendering, geometry.parts or parts, geometry.notes
     )
-    return _GlbArtifact(mesh, crs, attributes, rendering, None, geometry.notes)
+
+
+def _glb_ground_parts(obj, mesh):
+    """Return the ``terrain`` and ``buildings`` parts of the Mesh ``mesh``,
+    or None.
+
+    Only a Dataset that declares ``glb_ground_markers`` guarantees that a
+    negative face marker means ground; markers are free labels otherwise.
+    With that declaration and one marker per face, some negative and some
+    not, ``terrain`` holds the faces with negative markers and ``buildings``
+    the rest.
+    """
+    import numpy as np
+
+    from .registry import get_dataset
+
+    try:
+        declared = get_dataset(obj.dataset_context.identity.name).glb_ground_markers
+    except (AttributeError, KeyError):
+        return None
+    markers = np.asarray(mesh.markers)
+    ground = markers < 0
+    if (
+        not declared
+        or len(markers) != len(mesh.faces)
+        or ground.all()
+        or not ground.any()
+    ):
+        return None
+    return [
+        ("terrain", np.flatnonzero(ground), {}),
+        ("buildings", np.flatnonzero(~ground), {}),
+    ]
 
 
 def _glb_geometry(model, points, lines):
@@ -625,11 +660,8 @@ def _write_glb_artifact(
 ) -> MeshPlacement:
     """Write ``mesh`` with extra vertex ``attributes`` as GLB.
 
-    ``parts``, as for ``_write_gltf``, gives the child nodes of the root.
-    Without them, a mesh with one marker per face, some negative (ground) and
-    some not, is split into two child nodes: ``terrain``, the faces with
-    negative markers, then ``buildings``, the rest. Any other mesh is one
-    node. A PointCloud ``mesh`` is written as points, and a
+    ``parts``, as for ``_write_gltf``, gives the child nodes of the root;
+    without them the mesh is one node. A PointCloud ``mesh`` is written as points, and a
     StreamlineCollection as lines. Returns the placement in ``crs``, spelled
     as pyproj writes it (``EPSG:3006`` for ``epsg:3006``): ``bounds`` and
     ``bounds_wgs84`` cover the vertices that faces or written line segments
@@ -651,18 +683,6 @@ def _write_glb_artifact(
         vertices, pairs, _ = _gltf_geometry(mesh, attributes.get("COLOR_0"))
         vertices = vertices[np.unique(pairs)]
     else:
-        markers = np.asarray(mesh.markers)
-        ground = markers < 0
-        if (
-            parts is None
-            and len(markers) == len(mesh.faces)
-            and ground.any()
-            and not ground.all()
-        ):
-            parts = [
-                ("terrain", np.flatnonzero(ground), {}),
-                ("buildings", np.flatnonzero(~ground), {}),
-            ]
         origin = _write_gltf(mesh, path, attributes, parts, drawn_origin=True)
         used = np.unique(np.asarray(mesh.faces))
         vertices = np.asarray(mesh.vertices, dtype=np.float64)[used]

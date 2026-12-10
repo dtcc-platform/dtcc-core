@@ -1100,8 +1100,13 @@ GROUND = SPLIT_MARKERS < 0
 SPLIT_DEPTH = np.array([0.0, 1.0, 1.5, 2.0, 4.0, 5.0])
 
 
+def _city_mesh(vertices, faces):
+    """A Mesh from city_surface_mesh, whose negative markers mean ground."""
+    return _attach(_mesh(vertices, faces), datasets.city_surface_mesh)
+
+
 def _split_mesh(markers=SPLIT_MARKERS):
-    mesh = _mesh(SPLIT_VERTICES, SPLIT_FACES)
+    mesh = _city_mesh(SPLIT_VERTICES, SPLIT_FACES)
     if markers is not None:
         mesh.markers = np.asarray(markers)
     return mesh
@@ -1294,18 +1299,33 @@ def test_glb_no_markers_keep_one_node(tmp_path):
 
 
 def test_glb_markers_not_one_per_face_keep_one_node(tmp_path):
-    from dtcc_core.datasets._glb import _write_glb_artifact
-
     mesh = _split_mesh([-2, 0])
-    # A canonical package refuses such a Mesh, so the GLB writer is called directly.
+    # A canonical package refuses such a Mesh, so the split is asked directly.
     with pytest.raises(ValueError, match="one integer per face"):
         _export(mesh, tmp_path / "pkg")
-    _write_glb_artifact(tmp_path / "model.glb", mesh, "EPSG:3006", {})
 
-    gltf = pygltflib.GLTF2.load(tmp_path / "model.glb")
+    assert glb_module._glb_ground_parts(mesh, mesh) is None
 
-    [node] = gltf.nodes
+
+def test_glb_markers_keep_one_node_unless_the_dataset_declares_ground(tmp_path):
+    # Markers are free labels; terrain_surface_mesh does not declare that a
+    # negative one means ground.
+    mesh = _mesh(SPLIT_VERTICES, SPLIT_FACES)
+    mesh.markers = np.array([-42, 42, -42, 42])
+
+    package, artifact = _export(mesh, tmp_path / "pkg")
+
+    [node] = _read_glb(package, artifact)[0].nodes
     assert node.mesh == 0 and not node.children
+
+
+def test_only_the_city_meshes_declare_ground_markers():
+    declared = {
+        name
+        for name, dataset in datasets.registry.list_datasets().items()
+        if dataset.glb_ground_markers
+    }
+    assert declared == {"city_surface_mesh", "city_flat_mesh"}
 
 
 def test_mesh_save_glb_does_not_split(tmp_path):
@@ -2242,7 +2262,7 @@ def _far_mesh():
 
 def _far_split_mesh():
     drawn = np.vstack([TRIANGLE, TRIANGLE + [0.0, 0.0, 1.0]])
-    mesh = _mesh(np.vstack([drawn, FAR]), np.array([[0, 1, 2], [3, 4, 5]]))
+    mesh = _city_mesh(np.vstack([drawn, FAR]), np.array([[0, 1, 2], [3, 4, 5]]))
     mesh.markers = np.array([-1, 1])
     return mesh, drawn
 
