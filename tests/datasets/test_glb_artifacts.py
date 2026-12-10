@@ -826,6 +826,27 @@ def test_glb_refuses_a_field_with_no_finite_values(tmp_path, bad):
     assert not any(tmp_path.iterdir())
 
 
+# Vertex 3 of VERTICES is used by no face of this mesh.
+ONE_FACE = np.array([[0, 1, 2]])
+
+
+def test_glb_value_range_leaves_out_undrawn_vertices(tmp_path):
+    mesh = _with_fields(_depth([1.0, 2.0, 3.0, 1000.0]), mesh=_mesh(faces=ONE_FACE))
+
+    _, artifact = _export(mesh, tmp_path / "pkg")
+
+    assert artifact.rendering.value_range == [1.0, 3.0]
+
+
+def test_glb_refuses_a_field_finite_only_where_undrawn(tmp_path):
+    values = [np.nan, np.nan, np.nan, 42.0]
+    mesh = _with_fields(_depth(values), mesh=_mesh(faces=ONE_FACE))
+
+    with pytest.raises(ValueError, match="no finite values on drawn vertices"):
+        _export(mesh, tmp_path / "pkg")
+    assert not any(tmp_path.iterdir())
+
+
 def test_glb_refuses_values_beyond_float32(tmp_path):
     values = np.array([0.0, 1e39, 1.0, 2.0])
 

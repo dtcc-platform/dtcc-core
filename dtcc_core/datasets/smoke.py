@@ -318,7 +318,12 @@ class SmokeDataset(DatasetDescriptor):
                 {
                     "formats": ["geojson", "png", "tif"],
                     "reason": "3D-only product: no map-placed or RFC 7946 web form",
-                }
+                },
+                {
+                    "formats": ["glb"],
+                    "reason": "the browser form of a volume is a regular grid, "
+                    "which Core does not write yet",
+                },
             ],
         },
         {

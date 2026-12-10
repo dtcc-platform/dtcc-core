@@ -225,8 +225,12 @@ def _glb_field_attributes(
             f"Field '{name}' is a vector Field and needs a component, "
             f"for example '{name}:{labels[0]}'."
         )
+    drawn = None
+    if not lines and item.association == "vertex":
+        # As for placement, only vertices a face uses count.
+        drawn = np.isin(np.arange(len(rows)), np.asarray(mesh.faces))
     values, colours, rendering = _glb_field_colours(
-        obj, item, name, field, rows, colormap, value_range, unit
+        obj, item, name, field, rows, drawn, colormap, value_range, unit
     )
     if lines and len(_gltf_geometry(mesh, colours)[1]) == 0:
         raise ValueError(
@@ -280,15 +284,21 @@ def _glb_select_field(obj, fields, field):
     return field, name, separator, component, fields[names.index(name)]
 
 
-def _glb_field_colours(obj, item, name, field, rows, colormap, value_range, unit):
+def _glb_field_colours(
+    obj, item, name, field, rows, drawn, colormap, value_range, unit
+):
     """Return the values, ``COLOR_0`` colours and rendering of the ``rows``
     selected by ``field`` from the Field ``item`` of ``obj``.
+
+    ``drawn`` marks the rows a face uses, or is None when every row is
+    drawn; only those need a finite value and set the default
+    ``value_range``.
 
     The values are ``rows`` with each invalid row set to 0.0, in the model
     frame and not yet cast to float32.
 
     A row with any non-finite component is written as 0.0 in every component
-    and is transparent. Values beyond float32, no finite row, and a
+    and is transparent. Values beyond float32, no finite drawn row, and a
     ``colormap`` or ``value_range`` that cannot be used raise.
     """
     import matplotlib
@@ -300,14 +310,19 @@ def _glb_field_colours(obj, item, name, field, rows, colormap, value_range, unit
     if (np.abs(rows[finite]) > np.finfo(np.float32).max).any():
         raise ValueError(f"Field '{name}' has values beyond float32, as a GLB stores")
     valid = finite.all(axis=1)
-    if not valid.any():
-        raise ValueError("Cannot colour a Field with no finite values as a GLB")
+    counted = valid if drawn is None else valid & drawn
+    if not counted.any():
+        raise ValueError(
+            "Cannot colour a Field with no finite values on drawn vertices as a GLB"
+        )
     # A row with any non-finite component is invalid as a whole.
     values = np.where(valid[:, None], rows, 0.0)
     # A whole 2- or 3-component Field is coloured by its magnitude.
     scalar = values[:, 0] if values.shape[1] == 1 else np.linalg.norm(values, axis=1)
     colormap = _colormap(colormap)
-    value_range = _value_range(value_range, scalar[valid].min(), scalar[valid].max())
+    value_range = _value_range(
+        value_range, scalar[counted].min(), scalar[counted].max()
+    )
     if unit is None:
         hints = obj.dataset_context.presentation.view_hints or {}
         unit = item.unit or hints.get("value_units")

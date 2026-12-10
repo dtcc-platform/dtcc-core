@@ -27,7 +27,7 @@ and fails when this page differs.
 | `city` | - | `City` | yes | `geojson`, `glb` | none | none |
 | `city_flat_mesh` | - | `Mesh` | yes | `geojson`, `glb` | geojson: flat_in_exported_frame | none |
 | `city_surface_mesh` | - | `Mesh` | yes | `geojson`, `glb` | geojson: flat_in_exported_frame | none |
-| `city_volume_mesh` | - | `VolumeMesh` | yes | none | none | geojson, png, tif: 3D-only product: no map-placed or RFC 7946 web form |
+| `city_volume_mesh` | - | `VolumeMesh` | yes | none | none | geojson, png, tif: 3D-only product: no map-placed or RFC 7946 web form; glb: the browser form of a volume is a regular grid, which Core does not write yet |
 | `deso` | - | `DeSO` | yes | `geojson` | none | none |
 | `ferries` | - | `VehicleCollection` | yes | `geojson` | none | none |
 | `healthcare_facilities` | - | `HealthcareFacilityCollection` | yes | `geojson` | none | none |
@@ -41,7 +41,7 @@ and fails when this page differs.
 | `roads` | - | `RoadNetwork` | yes | `geojson` | none | none |
 | `satellite_imagery` | - | `Raster` | yes | `png`, `tif` | none | none |
 | `settlement_class` | - | `Raster` | yes | `png`, `tif` | none | none |
-| `smoke` | `field` | `VolumeMesh` | yes | none | none | geojson, png, tif: 3D-only product: no map-placed or RFC 7946 web form |
+| `smoke` | `field` | `VolumeMesh` | yes | none | none | geojson, png, tif: 3D-only product: no map-placed or RFC 7946 web form; glb: the browser form of a volume is a regular grid, which Core does not write yet |
 | `smoke` | `slice` | `FieldSlice` | yes | `geojson`, `png`, `tif` | geojson: crs_resolvable; png: slice_axis=z, translation_only_root_transform, crs_resolvable; tif: slice_axis=z, translation_only_root_transform, crs_resolvable | none |
 | `smoke` | `streamlines` | `StreamlineCollection` | yes | `geojson`, `glb` | geojson: crs_resolvable; glb: crs_resolvable, projected_metre_crs | none |
 | `space_syntax` | - | `RoadNetwork` | yes | `geojson` | none | none |
@@ -89,7 +89,8 @@ and fails when this page differs.
   - `slice_axis=z`: the slice plane is horizontal, the default.
 - **Exclusion**: formats a product does not offer, with the reason. A product
   with no web format has an exclusion; the 3D-only products have no
-  map-placed or RFC 7946 form, and `orthophoto` tiles have no web output.
+  map-placed or RFC 7946 form, volumes have no GLB until Core writes their
+  grid form, and `orthophoto` tiles have no web output.
 
 The [printable city tiles Dataset](printable-city-tiles.md) includes its
 GeoJSON preview, layout and STLs in the default canonical package.
@@ -324,14 +325,14 @@ Points and lines have no material, and three.js draws them unlit. A face Field
 is unwelded, three vertices per triangle. A non-finite value is written as 0.0
 in every component, with alpha 0: a mesh's material then has `alphaMode`
 `MASK`, which hides the surface around that vertex, and a line segment that
-touches it is left out. Export raises when no value is finite or no segment is
-left.
+touches it is left out. Export raises when no drawn value is finite or no
+segment is left.
 
 `rendering` holds `field`, `unit`, `value_range` and `colormap`, always all
 four, for a legend, and `attribute`, the `_<NAME>` written; a GLB without a
-Field has none. `value_range` defaults to the finite minimum and maximum, and
-`unit` to the Field's unit, then the Dataset's `value_units` view hint, else
-null.
+Field has none. `value_range` defaults to the finite minimum and maximum over
+the values drawn, which leaves out vertices no triangle uses, and `unit` to
+the Field's unit, then the Dataset's `value_units` view hint, else null.
 
 To load it in three.js, with `entry` the GLB's manifest entry, `url` the GLB,
 `scene` a z-up scene and `ref` one `[x, y, z]` shared by every layer:
