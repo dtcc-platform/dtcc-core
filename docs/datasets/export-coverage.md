@@ -333,8 +333,9 @@ segment is left.
 `rendering` holds `field`, `unit`, `value_range` and `colormap`, always all
 four, for a legend, and `attribute`, the `_<NAME>` written; a GLB without a
 Field has none. `value_range` defaults to the finite minimum and maximum over
-the values drawn, which leaves out vertices no triangle uses, and `unit` to
-the Field's unit, then the Dataset's `value_units` view hint, else null.
+the values drawn, which leaves out vertices no triangle or line segment uses,
+and `unit` to the Field's unit, then the Dataset's `value_units` view hint,
+else null.
 
 To load it in three.js, with `entry` the GLB's manifest entry, `url` the GLB,
 `scene` a z-up scene and `ref` one `[x, y, z]` shared by every layer:

@@ -261,17 +261,24 @@ def _glb_field_attributes(
             f"for example '{name}:{labels[0]}'."
         )
     drawn = None
-    if not lines and item.association == "vertex":
+    if lines:
+        # The writer's own rule: a segment is drawn when both its vertices
+        # have finite values (COLOR_0 alpha 255).
+        validity = np.zeros((len(rows), 4))
+        validity[:, 3] = 255 * np.isfinite(rows).all(axis=1)
+        pairs = _gltf_geometry(mesh, validity)[1]
+        if len(pairs) == 0:
+            raise ValueError(
+                f"Cannot draw Field '{name}' on the streamlines as a GLB: every "
+                "segment has a vertex with a non-finite value"
+            )
+        drawn = np.isin(np.arange(len(rows)), pairs)
+    elif item.association == "vertex":
         # As for placement, only vertices a face uses count.
         drawn = np.isin(np.arange(len(rows)), np.asarray(mesh.faces))
     values, colours, rendering = _glb_field_colours(
         obj, item, name, field, rows, drawn, colormap, value_range, unit
     )
-    if lines and len(_gltf_geometry(mesh, colours)[1]) == 0:
-        raise ValueError(
-            f"Cannot draw Field '{name}' on the streamlines as a GLB: every "
-            "segment has a vertex with a non-finite value"
-        )
     if values.shape[1] == 3:
         # A whole 3-component vector is stored in the node frame, as POSITION
         # is; a 2-component one stays (east, north) in the model frame.
@@ -464,10 +471,11 @@ def _glb_building_parts(buildings):
 
     The buildings are in their exported frame. Each building is meshed from
     the first of its LOD3, LOD2 and LOD1 geometries, flattened over its
-    parts, that is a MultiSurface, with ``mesh(weld=True, snap=0.005)`` as the
-    buildings Dataset meshes LOD1. Its fields, time series and semantic
-    regions are not written, so a geometry-only copy is meshed. A building
-    without such a geometry, or whose mesh has no faces, is left out. The
+    parts, that is a MultiSurface whose mesh has faces, with
+    ``mesh(weld=True, snap=0.005)`` as the buildings Dataset meshes LOD1. Its
+    fields, time series and semantic regions are not written, so a
+    geometry-only copy is meshed. A building without such a geometry is left
+    out. The
     parts, for ``_write_gltf``, are one ``(id, face indices, extras)`` per
     meshed building, in order. The extras are the attributes, checked as canonical
     export checks them, and ``id``, the building id, which replaces an
@@ -492,15 +500,16 @@ def _glb_building_parts(buildings):
         for node in nodes:
             footprint = node.get_geometry(GeometryType.LOD0)
             sources += [footprint, *getattr(footprint, "surfaces", [])]
-        # Most detailed first.
+        # Most detailed first; one that meshes to nothing, such as an empty
+        # LOD2, gives way to the next.
         for lod in (GeometryType.LOD3, GeometryType.LOD2, GeometryType.LOD1):
             geometry = building.flatten_geometry(lod)
-            if isinstance(geometry, MultiSurface):
+            if not isinstance(geometry, MultiSurface):
+                continue
+            part = geometry.copy(geometry_only=True).mesh(weld=True, snap=0.005)
+            if len(part.faces) > 0:
                 break
         else:
-            continue
-        part = geometry.copy(geometry_only=True).mesh(weld=True, snap=0.005)
-        if len(part.faces) == 0:
             continue
         vertices.append(np.asarray(part.vertices, dtype=np.float64))
         faces.append(np.asarray(part.faces) + vertex_count)

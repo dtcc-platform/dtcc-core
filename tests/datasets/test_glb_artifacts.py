@@ -1494,6 +1494,23 @@ def test_glb_buildings_are_written_without_their_time_series(tmp_path, make, tag
     _export(_collection(tagged), tmp_path / "pkg")
 
 
+@pytest.mark.parametrize("neighbour", [False, True], ids=["alone", "with-neighbour"])
+def test_glb_building_falls_back_past_an_empty_lod(tmp_path, neighbour):
+    # An empty LOD2 meshes to nothing, so the building is meshed from LOD1.
+    building = _building("a")
+    building.add_geometry(MultiSurface(), GeometryType.LOD2)
+    neighbours = [_building("b", x=319900.0)] if neighbour else []
+    expected, _, _ = glb_module._glb_building_parts([_building("a")])
+
+    package, _ = _export(_collection(building, *neighbours), tmp_path / "pkg")
+    mesh, parts, _ = glb_module._glb_building_parts([building])
+
+    assert [part[0] for part in parts] == ["a"]
+    assert np.array_equal(mesh.vertices, expected.vertices)
+    assert np.array_equal(mesh.faces, expected.faces)
+    assert not any(UNMESHED in warning for warning in package.manifest.warnings)
+
+
 def test_glb_buildings_placement_covers_every_building(tmp_path):
     package, artifact = _export(_buildings(), tmp_path / "pkg")
 
@@ -2649,6 +2666,15 @@ def test_glb_streamline_segments_touching_an_invalid_value_are_left_out(
         min(v for v in speed_a + speed_b if np.isfinite(v)),
         max(v for v in speed_a + speed_b if np.isfinite(v)),
     ]
+
+
+def test_glb_streamline_value_range_leaves_out_undrawn_vertices(tmp_path):
+    # Vertex 0 is finite, but its only segment touches the NaN at vertex 1.
+    lines = _streamlines(_line(LINE_B, speed=[1000.0, np.nan, 1.0, 2.0]))
+
+    _, artifact = _export(lines, tmp_path / "pkg")
+
+    assert artifact.rendering.value_range == [1.0, 2.0]
 
 
 # Six vertices along the diagonal of BOUNDS.
