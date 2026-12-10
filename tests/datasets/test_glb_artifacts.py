@@ -30,6 +30,7 @@ from dtcc_core.datasets.schema import (
 from dtcc_core.model import (
     Building,
     BuildingCollection,
+    BuildingPart,
     City,
     Field,
     FieldSlice,
@@ -42,6 +43,7 @@ from dtcc_core.model import (
     SemanticRegion,
     StreamlineCollection,
     Surface,
+    TimeSeries,
     VolumeMesh,
 )
 from dtcc_core.model.geometry.transform import Transform
@@ -1395,6 +1397,60 @@ def test_glb_buildings_keep_each_building_mesh(tmp_path):
         assert triangles == pytest.approx(source.vertices[source.faces], abs=1e-3)
         assert restored[:, 2].min() == 3.0
         assert restored[:, 2].max() == 3.0 + HEIGHTS[building.id]
+
+
+def _series():
+    return TimeSeries(
+        "temp", times=["2026-01-01"], values=[[1.0]], association="geometry"
+    )
+
+
+def _surface_series(lod1):
+    lod1.surfaces[0].time_series.append(_series())
+
+
+def _collection_series(lod1):
+    lod1.time_series.append(_series())
+
+
+def _childless(tag):
+    """A building changed by ``tag(its LOD1)``."""
+    building = _building("a")
+    tag(building.get_geometry(GeometryType.LOD1))
+    return building
+
+
+def _later_part(tag):
+    """A building of two parts, the second changed by ``tag(its LOD1)``."""
+    building = _footprint_only("a", x=319880.0, y=6397880.0)
+    for x, change in ((319880.0, None), (319900.0, tag)):
+        lod1 = _building("a", x=x).get_geometry(GeometryType.LOD1)
+        if change is not None:
+            change(lod1)
+        part = BuildingPart()
+        part.add_geometry(lod1, GeometryType.LOD1)
+        building.add_child(part)
+    return building
+
+
+@pytest.mark.parametrize(
+    "make, tag",
+    [
+        (_childless, _surface_series),
+        (_later_part, _surface_series),
+        (_later_part, _collection_series),
+    ],
+)
+def test_glb_buildings_are_written_without_their_time_series(tmp_path, make, tag):
+    # Triangulation refuses a series it cannot transfer, and GLB writes none.
+    expected, _, _ = glb_module._glb_building_parts([make(lambda lod1: None)])
+    tagged = make(tag)
+
+    mesh, _, _ = glb_module._glb_building_parts([tagged])
+
+    assert np.array_equal(mesh.vertices, expected.vertices)
+    assert np.array_equal(mesh.faces, expected.faces)
+    _export(_collection(tagged), tmp_path / "pkg")
 
 
 def test_glb_buildings_placement_covers_every_building(tmp_path):

@@ -440,11 +440,11 @@ def _glb_building_parts(buildings):
     The buildings are in their exported frame. Each building is meshed from
     the first of its LOD3, LOD2 and LOD1 geometries, flattened over its
     parts, that is a MultiSurface, with ``mesh(weld=True, snap=0.005)`` as the
-    buildings Dataset meshes LOD1. Its semantic regions are not written, so
-    the surfaces are meshed without them. A building without such a
-    geometry, or whose mesh has no faces, is left out. The parts, for
-    ``_write_gltf``, are one ``(id, face indices, extras)`` per meshed
-    building, in order. The extras are the attributes, checked as canonical
+    buildings Dataset meshes LOD1. Its fields, time series and semantic
+    regions are not written, so a geometry-only copy is meshed. A building
+    without such a geometry, or whose mesh has no faces, is left out. The
+    parts, for ``_write_gltf``, are one ``(id, face indices, extras)`` per
+    meshed building, in order. The extras are the attributes, checked as canonical
     export checks them, and ``id``, the building id, which replaces an
     attribute ``id``; keys are sorted at every level. The CRS sources, for
     ``resolve_source_crs``, are the LOD0 geometry of every building and
@@ -474,10 +474,7 @@ def _glb_building_parts(buildings):
                 break
         else:
             continue
-        surfaces = MultiSurface(
-            surfaces=geometry.surfaces, transform=geometry.transform
-        )
-        part = surfaces.mesh(weld=True, snap=0.005)
+        part = geometry.copy(geometry_only=True).mesh(weld=True, snap=0.005)
         if len(part.faces) == 0:
             continue
         vertices.append(np.asarray(part.vertices, dtype=np.float64))

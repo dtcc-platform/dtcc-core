@@ -149,7 +149,7 @@ A package is a directory or a `.dtccpkg` archive with:
   parsing cost; the overhead depends on the data. Leave out `format=` when no
   web view is needed.
   Attached time series remain in `artifacts/model.dtcc`; the GeoJSON map view
-  omits them and leaves the source model unchanged.
+  and the GLB omit them and leave the source model unchanged.
 - A printable city tiles package always includes multiple artifacts with role
   `derived`, including `artifacts/preview.geojson`, `artifacts/layout.json`,
   `artifacts/base_tile.stl` and one STL per city tile.
