@@ -74,7 +74,7 @@ def _derived(package):
 
 
 def test_every_builtin_dataset_declares_each_product():
-    assert len(BUILTINS) == 31
+    assert len(BUILTINS) == 32
     for name, dataset in BUILTINS.items():
         product = dataset.describe()["args_schema"]["properties"].get("product")
         expected = product["enum"] if product else [None]
@@ -83,11 +83,14 @@ def test_every_builtin_dataset_declares_each_product():
     for name, entry in (param.values for param in ENTRIES):
         declared = {key for (key,) in _violations(entry)}
         assert declared == VIOLATIONS.get((name, entry["product"]), set()), name
-        reason = (
-            REASON_TILES
-            if (name, entry["product"]) == ("orthophoto", "tiles")
-            else REASON_3D
-        )
+        reasons = {
+            ("orthophoto", "tiles"): REASON_TILES,
+            (
+                "statistical_localities",
+                None,
+            ): "Use the dataset's GeoJSON export for locality polygons",
+        }
+        reason = reasons.get((name, entry["product"]), REASON_3D)
         assert [e["reason"] for e in entry["exclusions"]] in ([], [reason]), name
 
 
