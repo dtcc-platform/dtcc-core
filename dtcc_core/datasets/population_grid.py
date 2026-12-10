@@ -53,7 +53,10 @@ class PopulationGridArgs(DatasetBaseArgs):
     )
     variable: Variable = Field(
         "total",
-        description="Population variable for the raster result: total, men, women or a five-year age band.",
+        description=(
+            "Population variable for the raster result: total, men, women or a five-year age band. "
+            "GeoPackage and GeoJSON exports include all population variables."
+        ),
     )
     format: Literal["tif", "gpkg", "geojson"] | None = Field(
         None,

@@ -398,6 +398,21 @@ def test_deso_recovers_after_invalid_response(
     assert get.call_count == 2
 
 
+def test_deso_geopackage_retains_polygons_in_a_mixed_layer(tmp_path):
+    from shapely.geometry import Point, box
+
+    layer = gpd.GeoDataFrame(
+        {"desokod": ["area", "missing", "point"]},
+        geometry=[box(0, 0, 1, 1), None, Point(0.5, 0.5)],
+        crs="EPSG:3006",
+    )
+    path = tmp_path / "deso.gpkg"
+    layer.to_file(path, driver="GPKG")
+
+    result = deso_data._read_deso_geopackage(path)
+    assert result.desokod.tolist() == ["area"]
+
+
 def test_filter_deso_geodataframe_accepts_a_point():
     import geopandas as gpd
     from shapely.geometry import box

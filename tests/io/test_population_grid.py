@@ -166,6 +166,24 @@ def test_uses_cache_on_second_call(fake_wfs):
     assert cached["reference_date"].tolist() == ["20201231"] * 3
 
 
+@pytest.mark.parametrize("damage", ["unreadable", "wrong_schema"])
+def test_recovers_a_damaged_population_cache(fake_wfs, tmp_path, damage):
+    population_grid.download_population_grid_geodataframe(BOUNDS)
+    (cache_path,) = tmp_path.rglob("*.gpkg")
+    if damage == "unreadable":
+        cache_path.write_bytes(b"corrupt")
+    else:
+        cache_path.unlink()
+        gpd.GeoDataFrame(
+            geometry=[box(319000, 6398000, 320000, 6399000)], crs="EPSG:3006"
+        ).to_file(cache_path, driver="GPKG")
+
+    rebuilt = population_grid.download_population_grid_geodataframe(BOUNDS)
+    assert rebuilt["total"].tolist() == [100, 200, 300]
+    assert len(fake_wfs.calls) == 2
+    assert gpd.read_file(cache_path)["total"].tolist() == [100, 200, 300]
+
+
 def test_cells_outside_sweden_are_nodata(fake_wfs):
     # Sweden covers only the western column; the east column's inhabited cell keeps its count.
     fake_wfs.state["sweden"] = [box(300000, 6380000, 319500, 6420000)]

@@ -359,13 +359,15 @@ def _download_deso_geopackage(bounds: Bounds, year: int, cache_path: Path):
 
 def _read_deso_geopackage(path: Path):
     gdf = gpd.read_file(path)
-    if (
-        not isinstance(gdf, gpd.GeoDataFrame)
-        or gdf.active_geometry_name is None
-        or not gdf.geom_type.isin(("Polygon", "MultiPolygon")).all()
-    ):
+    if not isinstance(gdf, gpd.GeoDataFrame) or gdf.active_geometry_name is None:
         raise ValueError("SCB DeSO requires a polygon geometry layer")
-    return gdf
+    polygons = gdf.geom_type.isin(("Polygon", "MultiPolygon"))
+    if polygons.all():
+        return gdf
+    if not polygons.any():
+        raise ValueError("SCB DeSO requires a polygon geometry layer")
+    warning(f"Ignoring {int((~polygons).sum())} DeSO features without polygon geometry")
+    return gdf[polygons].copy()
 
 
 def filter_deso_geodataframe(gdf, bounds: Bounds):

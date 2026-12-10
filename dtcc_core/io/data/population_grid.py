@@ -126,8 +126,23 @@ def download_population_grid_geodataframe(
 
     cache_path = _cache_path(cells, year)
     if use_cache and cache_path.exists():
-        info(f"Using cached SCB population grid {year} from {cache_path}")
-        return gpd.read_file(cache_path)
+        try:
+            cached = gpd.read_file(cache_path)
+            required = {"cell_id", "reference_date", *POPULATION_GRID_VARIABLES}
+            if (
+                not isinstance(cached, gpd.GeoDataFrame)
+                or cached.active_geometry_name is None
+                or cached.crs is None
+                or cached.crs.to_epsg() != 3006
+                or not required.issubset(cached.columns)
+                or not cached.geom_type.isin(("Polygon", "MultiPolygon")).all()
+            ):
+                raise ValueError("Invalid population grid cache layer")
+        except (OSError, RuntimeError, ValueError):
+            warning(f"Ignoring unreadable cached SCB population grid {year} GeoPackage")
+        else:
+            info(f"Using cached SCB population grid {year} from {cache_path}")
+            return cached
 
     info(f"Downloading SCB 1 km population grid {year}")
     gdf = _cells_inside(_query_cells(cells, year), cells, year)
