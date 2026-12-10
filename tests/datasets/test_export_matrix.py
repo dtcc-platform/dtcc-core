@@ -36,7 +36,9 @@ from dtcc_core.io.data import deso as deso_data
 from dtcc_core.model import (
     Building,
     GeometryType,
+    Object,
     PointCloud,
+    PopulationGrid,
     Surface,
     Transform,
     exchange,
@@ -194,6 +196,23 @@ def _roads(bounds, provider="OSM", epsg="3006"):
 SCB_POPULATION_URL = (
     f"{deso_data.SCB_PXWEB_API_BASE_URL}/BE/BE0101/BE0101Y/FolkmDesoAldKon"
 )
+
+
+def _locality_polygons():
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    return gpd.GeoDataFrame(
+        {
+            "code": ["1480TC108"],
+            "name": ["Göteborg"],
+            "population": [684932],
+            "year": [2025],
+            "land_area_ha": [21500.0],
+        },
+        geometry=[box(319500, 6399500, 319600, 6399600)],
+        crs="EPSG:3006",
+    )
 
 
 def _deso_polygons(**_):
@@ -570,6 +589,14 @@ CASES = [
         check=_has_statistics,
     ),
     Case(
+        "statistical_localities",
+        sources={
+            "dtcc_core.datasets.statistical_localities.download_statistical_localities_geodataframe": lambda *_: (
+                _locality_polygons()
+            ),
+        },
+    ),
+    Case(
         "calibration_grid",
         bounds=GRID_BOUNDS,
         arguments={"divisions": 2},
@@ -615,6 +642,14 @@ CASES = [
         sources={
             "dtcc_core.io.data.download_built_up": (
                 lambda **_: PRODUCTS["built_up", None]("populated", None)
+            )
+        },
+    ),
+    Case(
+        "population_grid",
+        sources={
+            "dtcc_core.io.data.download_population_grid": (
+                lambda **_: PRODUCTS["population_grid", None]("populated", None)
             )
         },
     ),
@@ -764,6 +799,11 @@ def _read(package, path):
 
 
 def _assert_same_model(result, restored):
+    if isinstance(result, PopulationGrid):
+        # Its package holds the plain Raster that PopulationGrid.export writes.
+        raster = result.to_raster()
+        raster.dataset_context = result.dataset_context
+        result = raster
     assert type(restored) is type(result)
     assert restored.dataset_context == result.dataset_context
     assert exchange.dumps(restored) == exchange.dumps(result)
@@ -921,7 +961,10 @@ def test_canonical_only_product_round_trips(case, tmp_path, monkeypatch):
         again = restored.export(tmp_path / "restored.dtccpkg", canonical=True)
         run.assert_not_rerun()
 
-    assert any(len(getattr(result, a, ())) for a in ("cells", "points", "tiles"))
+    if type(result) is Object:
+        assert result.get_children(Object)
+    else:
+        assert any(len(getattr(result, a, ())) for a in ("cells", "points", "tiles"))
     _assert_artifacts(package)
     _assert_artifacts(again)
     _assert_equal_artifacts(package, again)
