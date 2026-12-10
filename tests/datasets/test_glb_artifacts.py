@@ -2129,6 +2129,38 @@ def test_glb_city_terrain_and_roofs_face_up_under_the_root_transform(tmp_path, l
         )
 
 
+@pytest.mark.parametrize("stored", [False, True], ids=["", "stored-normals"])
+@pytest.mark.parametrize("linear", LINEAR.values(), ids=LINEAR.keys())
+def test_glb_city_open_shells_face_out_under_the_root_transform(
+    tmp_path, linear, stored
+):
+    # Without a floor the shell is open, so its facing comes from its rings
+    # alone; stored normals would be in the frame before the transform.
+    building = _building("a")
+    lod1 = building.get_geometry(GeometryType.LOD1)
+    lod1.surfaces = [s for s in lod1.surfaces if s.vertices[:, 2].max() > 3.0]
+    for surface in lod1.surfaces if stored else []:
+        surface.calculate_normal()
+    city = _city(building)
+    city.transform.affine = _about_centre(linear)
+
+    package, artifact = _export(city, tmp_path / "pkg")
+
+    gltf, root = _read_tree(package, artifact)
+    _, group = _children(gltf, root)
+    [node] = _children(gltf, group)
+    _, _, arrays = _read_glb(package, artifact, node.mesh)
+    corners = arrays["POSITION"][arrays["indices"].reshape(-1, 3)]
+    roof = (corners[:, :, 1] == corners[:, :, 1].max()).all(axis=1)
+    assert roof.any()
+    assert (_normals(arrays)[roof, 1] > 0.0).all()
+    # The walls face away from the building's centre.
+    centre = corners.reshape(-1, 3).mean(axis=0)
+    walls = np.abs(_normals(arrays)[:, 1]) < 1e-6
+    outward = corners[walls].mean(axis=1) - centre
+    assert (np.einsum("ij,ij->i", _normals(arrays)[walls], outward) > 0.0).all()
+
+
 UNUSED = np.array([[320500.0, 6398500.0, 100.0]])
 
 

@@ -59,9 +59,8 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
     StreamlineCollection without a line of two or more vertices, or without
     a segment between two finite values of the Field, non-finite vertices,
     any other CRS and an option that does not apply raise before anything
-    is written. Under a reflecting root transform, the vertex order of each
-    triangle of a Mesh, and of a City's terrain meshes, is reversed, so the
-    triangles keep the side they face.
+    is written. Triangles and surfaces keep the side they face under the root
+    transform, as ``exported_coordinates`` keeps it.
     """
     import numpy as np
     from pyproj import CRS
@@ -78,7 +77,6 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
             f"this PointCloud has {len(obj.points):,}"
         )
     model = exported_coordinates(obj)
-    _glb_unreflect(obj, model)
     lines = isinstance(model, StreamlineCollection)
     geometry = _glb_geometry(model, points, lines)
     if len(geometry.coordinates) == 0 or (
@@ -138,29 +136,6 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
         unit,
     )
     return _GlbArtifact(mesh, crs, attributes, rendering, None, geometry.notes)
-
-
-def _glb_unreflect(obj, model):
-    """Reverse the vertex order of each triangle of the Mesh ``model``, or of
-    the City ``model``'s terrain meshes, when ``obj``'s root transform
-    reflects; leave any other ``model`` as it is."""
-    import numpy as np
-
-    from ..model import City, Mesh, Terrain
-
-    # A reflecting root transform, baked into the vertices, reverses each
-    # triangle's winding: reverse its vertex order back. Buildings are meshed
-    # after the transform, so their winding is right already.
-    if (
-        isinstance(model, (Mesh, City))
-        and np.linalg.det(obj.transform.affine[:3, :3]) < 0
-    ):
-        meshes = [model]
-        if isinstance(model, City):
-            meshes = [terrain.mesh for terrain in model.children.get(Terrain, [])]
-        for item in meshes:
-            if item is not None:
-                item.faces = np.asarray(item.faces).reshape(-1, 3)[:, ::-1].copy()
 
 
 def _glb_geometry(model, points, lines):
