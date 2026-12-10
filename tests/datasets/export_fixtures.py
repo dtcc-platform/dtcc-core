@@ -14,6 +14,7 @@ other products are constructed directly, so no provider is contacted.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import UTC, datetime
 
 import numpy as np
@@ -23,6 +24,7 @@ from affine import Affine
 import dtcc_core.datasets as datasets
 from dtcc_core.datasets import attach_dataset_context
 from dtcc_core.datasets.printable_city_tiles import _layout, _realization
+from dtcc_core.io._http import Request, Response
 from dtcc_core.model import (
     Bounds,
     Building,
@@ -34,6 +36,7 @@ from dtcc_core.model import (
     FieldSlice,
     FootprintCollection,
     GeometryType,
+    HealthcareFacilityCollection,
     LineString,
     Mesh,
     MultiLineString,
@@ -413,6 +416,50 @@ VIOLATIONS = {
     ("calibration_grid", None): {"crs_resolvable"},
 }
 
+VGR_CSV = (
+    "id,hsaid,namn,x,y\r\n"
+    "001,SE123-ABC,Vårdcentral Ängen,6399000,319000\r\n"
+    ", ,Bergviks vårdcentral,6399700,319700\r\n"
+    "003,SE123-DEF,Utanför vårdcentral,6400010,320010\r\n"
+).encode("utf-8-sig")
+
+
+@contextmanager
+def vgr_http_client(*, body=VGR_CSV, **kwargs):
+    class VgrClient:
+        def request(self, url, *, headers):
+            assert url == "https://vgregion.entryscape.net/store/7/resource/47"
+            assert headers == {"Accept": "text/csv"}
+            return Response(
+                200,
+                url,
+                {"last-modified": "Tue, 01 Dec 2026 08:30:24 GMT"},
+                body,
+                Request("GET", url),
+            )
+
+    yield VgrClient()
+
+
+def _healthcare_facilities(variant, directory):
+    collection = HealthcareFacilityCollection(transform=Transform(srs="EPSG:3006"))
+    if variant == "empty":
+        return collection
+    if variant != "populated":
+        _unknown(variant)
+    facility = Object(
+        attributes={
+            "name": "Vårdcentral Ängen",
+            "facility_type": "primary_care_centre",
+            "source_id": "001",
+            "hsa_id": "SE123-ABC",
+        },
+    )
+    facility.add_geometry(Point(x=X0, y=Y0), id="location")
+    collection.add_child(facility)
+    return collection
+
+
 TRANSIT = ("transit_vehicles", "buses", "trams", "trains", "metros", "ferries")
 
 PRODUCTS = {
@@ -437,6 +484,7 @@ PRODUCTS = {
     ("space_syntax", None): _roads,
     **{(name, None): _vehicles for name in TRANSIT},
     ("deso", None): _deso,
+    ("healthcare_facilities", None): _healthcare_facilities,
     ("smoke", "field"): _smoke("field"),
     ("smoke", "slice"): _smoke("slice"),
     ("smoke", "streamlines"): _smoke("streamlines"),

@@ -29,6 +29,7 @@ and fails when this page differs.
 | `city_volume_mesh` | - | `VolumeMesh` | yes | none | none | geojson, png, tif: 3D-only product: no map-placed or RFC 7946 web form |
 | `deso` | - | `DeSO` | yes | `geojson` | none | none |
 | `ferries` | - | `VehicleCollection` | yes | `geojson` | none | none |
+| `healthcare_facilities` | - | `HealthcareFacilityCollection` | yes | `geojson` | none | none |
 | `hydrology` | - | `SensorCollection` | yes | `geojson` | none | none |
 | `metros` | - | `VehicleCollection` | yes | `geojson` | none | none |
 | `ocean` | - | `SensorCollection` | yes | `geojson` | none | none |
@@ -185,7 +186,10 @@ size and SHA-256 digest before use.
    when the raster comes from a model's field. With rasterio, `dataset.units`
    and `dataset.descriptions` list them per band; `rendering.unit` records the
    unit in the manifest.
-3. Reproject from `placement.crs` for display, or use the PNG for map overlays.
+3. A uint8 four-band raster is written as RGBA: band 4 is labelled alpha, so
+   readers use it as transparency (0 transparent, 255 opaque). No band of any
+   other raster is labelled alpha.
+4. Reproject from `placement.crs` for display, or use the PNG for map overlays.
 
 ## Reader compatibility
 

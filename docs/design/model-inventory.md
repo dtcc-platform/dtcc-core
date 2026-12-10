@@ -7,7 +7,7 @@ tracks native carriers, which support more numerical state than CityJSON exchang
 Status: 26 November 2026, wire **7**,
 standard schema **0.9.0**.
 This is the current inventory; the earlier phase-1 serialization tables are
-historical. It covers all 39 exported Model subclasses: 30 supported concrete
+historical. It covers all 40 exported Model subclasses: 31 supported concrete
 roots, six root-only result wrappers, two explicitly unsupported result/container
 types and abstract Geometry, plus a seventh root-only result wrapper,
 RasterTileCollection, which is not exported.
@@ -53,6 +53,7 @@ bounds and the remaining global transform-composition limits.
 | RoadNetwork | Vertices, edges and length arrays | RoadNetwork / generic Object rules | Routing graph remains separate from physical Road/Railway/Waterway/TransportSquare, now mapped through generic Object; no inferred graph conversion |
 | SensorCollection | Shared state; child stations retain concrete type | SensorCollection / generic Object rules | Observation metadata not covered by the current city vocabulary |
 | VehicleCollection | Shared state; child vehicles retain concrete type | VehicleCollection / generic Object rules | Live snapshot; temporal/moving-object semantics remain open |
+| HealthcareFacilityCollection | Shared state; child Objects carry facility attributes and a location Point | HealthcareFacilityCollection / generic Object rules | Healthcare locations with a GeoJSON export |
 | DeSO | Shared state; area attributes and explicitly associated fields | DeSO / generic Object rules | Statistical area collection, not automatically LandUse |
 | Person | Household and home identifiers, appearance key and ordered timed paths | Person / generic Object rules | Synthetic daily activity and travel |
 | PeopleSimulation | Projected view bounds, Person children and scheduled vehicle samples | PeopleSimulation / generic Object rules | Local clock seconds in the model CRS, with optional WGS84 playback export |

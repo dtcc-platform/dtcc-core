@@ -274,6 +274,7 @@ class DatasetDescriptor(ABC):
 
     def __call__(self, **kwargs):
         args = self.validate(kwargs)
+        self._reject_multi_file_bytes_format(getattr(args, "format", None))
         result = self.build(args)
         result = self.prepare_result(result, args)
         context = self._context_for_result(result, args)
@@ -684,12 +685,71 @@ class DatasetDescriptor(ABC):
         return {}
 
     def _export_payload(self, args) -> tuple[Any, dict[str, Any]]:
-        """Return the serialized payload and extra sidecar fields for one export.
+        """Return the payload and extra sidecar fields for one export.
 
-        The default builds the payload and adds nothing. A dataset whose
-        manifest needs the realization's results overrides this to build once.
+        The payload is serialized bytes or text, except for a multi-file
+        format, where it is the built object that :meth:`export` saves
+        straight to the destination. The default builds the payload and adds
+        nothing. A dataset whose manifest needs the realization's results
+        overrides this to build once.
         """
+        if self._is_multi_file_format(args.format):
+            return self.build(args.model_copy(update={"format": None})), {}
         return self.build(args), {}
+
+    def _is_multi_file_format(self, format: str | None) -> bool:
+        """Return whether ``format`` is saved as a main file plus companions."""
+        if format is None:
+            return False
+        multi_file_formats = {
+            str(fmt).lower() for fmt in getattr(self, "multi_file_formats", ())
+        }
+        return str(format).lower() in multi_file_formats
+
+    def _reject_multi_file_bytes_format(self, format: str | None) -> None:
+        """Raise when a multi-file format is requested as a single bytes payload.
+
+        Bytes hold one file, so the companion files of a multi-file format,
+        such as the ``.h5`` file an ``.xdmf`` file points to, would be lost.
+        """
+        if self._is_multi_file_format(format):
+            raise ValueError(
+                f"Format {format!r} writes more than one file and cannot be "
+                f"returned as bytes. Use {self.name}.export(path) to write all "
+                f"files, or call {self.name}() without format and save the "
+                f"result with .save(path)."
+            )
+
+    def _save_multi_file_payload(self, payload: Any, output_path: Path) -> tuple:
+        """Save ``payload`` with its companion files next to ``output_path``.
+
+        The object is saved in a temporary folder beside the destination, so
+        the companion files keep the names the main file refers to. The
+        companions are then moved into place, and the main file last, so it
+        never appears without them. Returns the main file followed by its
+        companions.
+        """
+        if not hasattr(payload, "save"):
+            raise TypeError(
+                f"Multi-file export requires an object with save(), "
+                f"got {type(payload).__name__}."
+            )
+        with tempfile.TemporaryDirectory(dir=output_path.parent) as tmpdir:
+            staged_main = Path(tmpdir) / output_path.name
+            payload.save(staged_main)
+            staged_files = sorted(
+                item for item in Path(tmpdir).iterdir() if item.is_file()
+            )
+            if staged_main not in staged_files:
+                raise RuntimeError(f"Saving {output_path.name} wrote no main file.")
+            companions = []
+            for staged in staged_files:
+                if staged != staged_main:
+                    destination = output_path.parent / staged.name
+                    staged.replace(destination)
+                    companions.append(destination)
+            staged_main.replace(output_path)
+        return (output_path, *companions)
 
     @staticmethod
     def _sanitize_publish_filename(value: str) -> str:
@@ -738,10 +798,7 @@ class DatasetDescriptor(ABC):
         return path
 
     def _reject_multi_file_publish_format(self, format: str) -> None:
-        multi_file_formats = {
-            str(fmt).lower() for fmt in getattr(self, "multi_file_formats", ())
-        }
-        if str(format).lower() in multi_file_formats:
+        if self._is_multi_file_format(format):
             from dtcc_core.datasets.publish import DatasetPackageError
 
             raise DatasetPackageError(
@@ -766,7 +823,9 @@ class DatasetDescriptor(ABC):
         Parameters
         ----------
         path
-            Output path for the serialized dataset file.
+            Output path for the serialized dataset file. A multi-file format
+            such as ``xdmf`` also writes its companion files, such as the
+            ``.h5`` file, next to it.
         format
             Dataset format. If omitted, inferred from ``path``.
         manifest
@@ -794,10 +853,21 @@ class DatasetDescriptor(ABC):
         request_kwargs = dict(kwargs)
         request_kwargs["format"] = output_format
         args = self.validate(request_kwargs)
+        if self._is_multi_file_format(output_format):
+            extension = self.format_extension(output_format)
+            if output_path.suffix != f".{extension}":
+                raise ValueError(
+                    f"Format {output_format!r} writes companion files that the "
+                    f"main file refers to by name, so the path must end in "
+                    f".{extension}, got {output_path.name!r}."
+                )
         payload, manifest_extra = self._export_payload(args)
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        if isinstance(payload, str):
+        files: tuple[Path, ...] = (output_path,)
+        if self._is_multi_file_format(output_format):
+            files = self._save_multi_file_payload(payload, output_path)
+        elif isinstance(payload, str):
             output_path.write_text(payload, encoding="utf-8")
         elif isinstance(payload, (bytes, bytearray)):
             output_path.write_bytes(payload)
@@ -833,7 +903,7 @@ class DatasetDescriptor(ABC):
             path=output_path,
             manifest_path=exported_manifest_path,
             manifest=exported_manifest,
-            files=(output_path,),
+            files=files,
             format=output_format,
         )
 
