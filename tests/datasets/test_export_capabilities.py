@@ -45,6 +45,7 @@ VOLUMES = {("city_volume_mesh", None), ("smoke", "field")}
 REASON_TILES = (
     "tile collections have no web artifact; use the raster product for imagery"
 )
+REASON_HISTORY = "Temporal collection location and observation metadata have no exchange representation"
 
 BUILTINS = {
     name: dataset
@@ -77,7 +78,7 @@ def _derived(package):
 
 
 def test_every_builtin_dataset_declares_each_product():
-    assert len(BUILTINS) == 30
+    assert len(BUILTINS) == 31
     for name, dataset in BUILTINS.items():
         product = dataset.describe()["args_schema"]["properties"].get("product")
         expected = product["enum"] if product else [None]
@@ -91,6 +92,8 @@ def test_every_builtin_dataset_declares_each_product():
             reasons = [REASON_TILES]
         elif (name, entry["product"]) in VOLUMES:
             reasons = [REASON_3D, REASON_VOLUME_GLB]
+        elif name == "weather_history":
+            reasons = [REASON_HISTORY]
         assert [e["reason"] for e in entry["exclusions"]] in ([], reasons), name
 
 
