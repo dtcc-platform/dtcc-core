@@ -179,7 +179,12 @@ class CityVolumeMeshDataset(DatasetDescriptor):
                 {
                     "formats": ["geojson", "png", "tif"],
                     "reason": "3D-only product: no map-placed or RFC 7946 web form",
-                }
+                },
+                {
+                    "formats": ["glb"],
+                    "reason": "the browser form of a volume is a regular grid, "
+                    "which Core does not write yet",
+                },
             ],
         },
     ]
@@ -385,6 +390,7 @@ class CityVolumeMeshDataset(DatasetDescriptor):
 
     def build_from_city(self, city: City, **kwargs):
         args = self.validate(kwargs)
+        self._reject_multi_file_bytes_format(args.format)
         volume_mesh = self._build_mesh_from_city(city, args)
         if args.format is not None:
             return self.export_to_bytes(volume_mesh, args.format)
@@ -398,6 +404,8 @@ class CityVolumeMeshDataset(DatasetDescriptor):
     ):
         from dtcc_core.builder.meshing.tetgen import _require_tetgen
 
+        if not include_export_context:
+            self._reject_multi_file_bytes_format(args.format)
         _require_tetgen()
         progress_phases = {
             "download_pointcloud": 0.15,
@@ -439,7 +447,8 @@ class CityVolumeMeshDataset(DatasetDescriptor):
                 if include_export_context:
                     context = self._context_for_result(volume_mesh, args)
                     attach_dataset_context(volume_mesh, context)
-                    return self.export_to_bytes(volume_mesh, args.format), {
-                        "dataset_context": context.model_dump(mode="json")
-                    }
+                    extra = {"dataset_context": context.model_dump(mode="json")}
+                    if self._is_multi_file_format(args.format):
+                        return volume_mesh, extra
+                    return self.export_to_bytes(volume_mesh, args.format), extra
                 return self.export_to_bytes(volume_mesh, args.format)

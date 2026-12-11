@@ -38,6 +38,7 @@ class City(
     """Represents a city, the top-level container class for city models."""
 
     web_geojson = True
+    web_glb = True
 
     @property
     def buildings(self) -> list[Building]:

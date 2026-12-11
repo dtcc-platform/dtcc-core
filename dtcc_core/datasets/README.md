@@ -104,10 +104,14 @@ Datasets have two intentionally different return modes:
 This keeps the Python API ergonomic while giving Atlas and service wrappers a
 download-oriented path.
 
-Important: `DatasetDescriptor.export_to_bytes()` is a single-file helper. For
-multi-file formats such as `xdmf`, services should run the dataset without
-`format`, call `.save()` in a temporary directory, and package every generated
-file. The dtcc-sim service already follows this pattern.
+Important: `DatasetDescriptor.export_to_bytes()` is a single-file helper, so
+a dataset call with a format listed in `multi_file_formats`, such as `xdmf`,
+raises before building instead of returning bytes. `dataset.export(path)` writes a multi-file format with its
+companion files next to `path` and lists them all in the result's `files`.
+Services should run the dataset without `format`, call `.save()` in a
+temporary directory, and package every generated file, or use `export()`.
+The dtcc-sim service already follows this pattern. `publish()` rejects
+multi-file formats.
 
 Bounds
 ------

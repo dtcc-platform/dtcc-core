@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import tempfile
 import warnings
@@ -14,6 +15,14 @@ from dataclasses import dataclass, replace
 from inspect import signature
 from pathlib import Path
 
+from dtcc_core.datasets._glb import (
+    _SHORT_STREAMLINES,
+    _UNMESHABLE_SURFACES,
+    _UNMESHED_BUILDINGS,
+    _GlbArtifact,
+    _prepare_glb_artifact,
+    _write_glb_artifact,
+)
 from dtcc_core.datasets.dataset import DatasetDescriptor
 from dtcc_core.datasets.schema import (
     DatasetArtifact,
@@ -168,6 +177,32 @@ def export_model_package(
     (two finite ordered numbers) control the PNG colours; unit overrides the
     recorded unit. An option that does not apply raises before anything is
     written.
+
+    Canonical format="glb" writes a placed GLB of a Mesh, a
+    BuildingCollection, a City, a PointCloud or a StreamlineCollection, the
+    types that admit it, in a projected CRS in metres (a compound CRS by its
+    horizontal part, with a vertical axis in metres). Positions are float32
+    relative to the placement origin recorded in the manifest. A Mesh from a
+    Dataset that declares ``glb_ground_markers``, with both negative (ground)
+    and non-negative face markers, is split into ``terrain`` and
+    ``buildings`` child nodes of the root. A
+    BuildingCollection gives one child node per building with LOD1, LOD2 or
+    LOD3 MultiSurface geometry, named by the building id, with the id and
+    the attributes as node extras; the manifest warnings count the
+    buildings left out, and name each building with surfaces that could not
+    be meshed as given, which are cleaned and meshed again or left out. A City gives a ``terrain`` child node with its
+    terrain mesh, then a ``buildings`` child node holding those building
+    nodes. A PointCloud of at most 2,000,000 points gives one POINTS
+    primitive, with its classification and intensity as raw attributes and
+    colours from its classes. A StreamlineCollection gives one LINES
+    primitive of its lines of two or more vertices; the manifest warnings
+    count the others. A count describes its own GLB: every canonical export
+    leaves out the counts its model's context carries. On a Mesh or
+    StreamlineCollection with Fields, field (else the only Field, else the
+    glb ``field`` default of the Dataset's export entry) selects the Field
+    written as a raw vertex attribute and as colours, which colormap,
+    value_range and unit control as for PNG; band does not apply. Legacy
+    packages refuse glb.
     """
     options = dict(
         field=field, band=band, colormap=colormap, value_range=value_range, unit=unit
@@ -194,7 +229,7 @@ def export_model_package(
     given = [name for name, value in options.items() if value is not None]
     if given:
         raise ValueError(
-            f"{', '.join(given)} applies to canonical PNG/GeoTIFF packages; "
+            f"{', '.join(given)} applies to canonical PNG/GeoTIFF/GLB packages; "
             "pass canonical=True"
         )
 
@@ -207,6 +242,10 @@ def export_model_package(
         raise ValueError(
             f"Cannot infer a safe export format for {type(obj).__name__}. "
             "Pass format= explicitly when a serializer is available."
+        )
+    if artifact_format == "glb":
+        raise ValueError(
+            'format="glb" applies to canonical packages; pass canonical=True'
         )
     _warn_if_health_is_dropped(context)
 
@@ -272,6 +311,7 @@ def _write_directory_package(
     package_format: str,
     canonical_data: bytes | None = None,
     raster_artifact: tuple | None = None,
+    mesh_artifact: _GlbArtifact | None = None,
     tiles: list | None = None,
     print_tiles: bool = False,
 ) -> DatasetPackage:
@@ -302,8 +342,18 @@ def _write_directory_package(
         if canonical_data is not None and artifact_format == "geojson":
             web_bounds = _write_web_geojson(obj, artifact_path)
         elif raster_artifact is not None:
-            placement = _write_raster_artifact(
-                artifact_path, artifact_format, *raster_artifact
+            placement = RasterPlacement(
+                **_write_raster_artifact(
+                    artifact_path, artifact_format, *raster_artifact
+                )
+            )
+        elif mesh_artifact is not None:
+            placement = _write_glb_artifact(
+                artifact_path,
+                mesh_artifact.mesh,
+                mesh_artifact.crs,
+                mesh_artifact.attributes,
+                mesh_artifact.parts,
             )
         else:
             _write_artifact(obj, artifact_path, artifact_format, crs=_crs_value(obj))
@@ -331,7 +381,23 @@ def _write_directory_package(
 
         manifest.schema_version = CANONICAL_MANIFEST_VERSION
         manifest.health = context.health
-        manifest.warnings = list(context.warnings)
+        # A restored context can carry the notes of an earlier GLB; only this
+        # export's own GLB notes are written.
+        counts = "|".join(map(re.escape, (_UNMESHED_BUILDINGS, _SHORT_STREAMLINES)))
+        surfaces = re.escape(_UNMESHABLE_SURFACES)
+        manifest.warnings = [
+            text
+            for text in context.warnings
+            if not re.fullmatch(rf"\d+ of \d+(?:{counts})", text)
+            and not re.fullmatch(
+                rf"building .*: \d+ of \d+ LOD[123]{surfaces}"
+                r" \(\d+ repaired, \d+ left out\)",
+                text,
+                flags=re.DOTALL,
+            )
+        ]
+        if mesh_artifact is not None:
+            manifest.warnings += mesh_artifact.warnings
         for artifact in artifacts:
             if artifact.path == CANONICAL_ARTIFACT:
                 artifact.role = "canonical_model"
@@ -356,8 +422,11 @@ def _write_directory_package(
                 artifact.bounds = web_bounds if web else None
                 artifact.crs = "EPSG:4326" if web else None
                 if placement is not None:
-                    artifact.placement = RasterPlacement(**placement)
+                    artifact.placement = placement
+                if raster_artifact is not None:
                     artifact.rendering = raster_artifact[1]
+                if mesh_artifact is not None:
+                    artifact.rendering = mesh_artifact.rendering
     manifest_path = package_dir / "manifest.json"
     manifest_path.write_text(
         manifest.model_dump_json(indent=2) + "\n", encoding="utf-8"
@@ -427,9 +496,6 @@ def _prepare_raster_artifact(obj, fmt, field, band, colormap, value_range, unit)
     Every option is checked against what it applies to, so a bad option
     raises before anything is written.
     """
-    import numbers
-
-    import matplotlib
     import numpy as np
 
     from ..io.raster import valid_pixels
@@ -515,10 +581,7 @@ def _prepare_raster_artifact(obj, fmt, field, band, colormap, value_range, unit)
         data = raster.data
         if data.ndim == 3:
             data = data[..., rendering["band"]]
-        colormap = "viridis" if colormap is None else colormap
-        if not isinstance(colormap, str) or colormap not in matplotlib.colormaps:
-            raise ValueError(f"colormap must name a matplotlib colormap: {colormap!r}")
-        rendering["colormap"] = colormap
+        rendering["colormap"] = _colormap(colormap)
     valid = valid_pixels(data, raster.nodata)
     if not valid.any():
         raise ValueError("Cannot render a Raster with no valid pixels as a PNG")
@@ -531,23 +594,38 @@ def _prepare_raster_artifact(obj, fmt, field, band, colormap, value_range, unit)
                 "PNG rendering needs integer values within [-2**53, 2**53], "
                 "the range float64 holds exactly"
             )
-        if value_range is None:
-            value_range = [float(low), float(high)]
-        else:
-            if (
-                not isinstance(value_range, list | tuple)
-                or len(value_range) != 2
-                or not all(
-                    isinstance(value, numbers.Real) and not isinstance(value, bool)
-                    for value in value_range
-                )
-                or not all(math.isfinite(value) for value in value_range)
-                or value_range[0] > value_range[1]
-            ):
-                raise ValueError("value_range must be two finite ordered numbers")
-            value_range = [float(value) for value in value_range]
-        rendering["value_range"] = value_range
+        rendering["value_range"] = _value_range(value_range, low, high)
     return raster, RasterRendering(**rendering)
+
+
+def _colormap(colormap):
+    """Return ``colormap``, viridis by default, refusing unknown names."""
+    import matplotlib
+
+    colormap = "viridis" if colormap is None else colormap
+    if not isinstance(colormap, str) or colormap not in matplotlib.colormaps:
+        raise ValueError(f"colormap must name a matplotlib colormap: {colormap!r}")
+    return colormap
+
+
+def _value_range(value_range, low, high):
+    """Return ``value_range`` as two floats, ``[low, high]`` by default."""
+    import numbers
+
+    if value_range is None:
+        return [float(low), float(high)]
+    if (
+        not isinstance(value_range, list | tuple)
+        or len(value_range) != 2
+        or not all(
+            isinstance(value, numbers.Real) and not isinstance(value, bool)
+            for value in value_range
+        )
+        or not all(math.isfinite(value) for value in value_range)
+        or value_range[0] > value_range[1]
+    ):
+        raise ValueError("value_range must be two finite ordered numbers")
+    return [float(value) for value in value_range]
 
 
 def _valid_bounds(bounds: list[float]) -> bool:
@@ -800,19 +878,28 @@ def _export_canonical_package(obj, path, supplemental_format, validate_schema, o
             f"Canonical GeoJSON export is not available for {type(obj).__name__}: "
             "its GeoJSON writer does not produce RFC 7946 WGS84 coordinates"
         )
+    if (
+        supplemental_format == "glb"
+        and getattr(type(obj), "web_glb", False) is not True
+    ):
+        raise ValueError(
+            f"Canonical GLB export is not available for {type(obj).__name__}"
+        )
 
     from ..model.object.object import _validate_attributes
 
     _validate_attributes(
         obj.dataset_context.model_dump(mode="python"), max_depth=exchange.MAX_DEPTH
     )
-    raster_artifact = None
+    raster_artifact = mesh_artifact = None
     if supplemental_format in ("png", "tif"):
         raster_artifact = _prepare_raster_artifact(obj, supplemental_format, **options)
+    elif supplemental_format == "glb":
+        mesh_artifact = _prepare_glb_artifact(obj, **options)
     elif any(value is not None for value in options.values()):
         given = ", ".join(name for name, value in options.items() if value is not None)
         raise ValueError(
-            f'{given} applies to canonical format="png" or format="tif" only'
+            f'{given} applies to canonical format="png", "tif" or "glb" only'
         )
     data = exchange.dumps(
         obj, validate_schema=validate_schema
@@ -835,6 +922,7 @@ def _export_canonical_package(obj, path, supplemental_format, validate_schema, o
             package_format="directory",
             canonical_data=data,
             raster_artifact=raster_artifact,
+            mesh_artifact=mesh_artifact,
             tiles=tiles,
             print_tiles=print_tiles,
         )
