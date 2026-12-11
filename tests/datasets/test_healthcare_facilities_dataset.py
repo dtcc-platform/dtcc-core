@@ -335,13 +335,32 @@ def _map_features(html):
     return collection["features"]
 
 
-def test_hospital_demo_saves_map(hospitals, tmp_path, monkeypatch, capsys):
+def test_hospital_demo_shows_plot_and_saves_map(
+    hospitals, tmp_path, monkeypatch, capsys
+):
     import runpy
     from pathlib import Path
 
+    import matplotlib.pyplot as plt
+
+    shown = []
+    monkeypatch.setattr(plt, "show", lambda: shown.append(plt.gca()))
     monkeypatch.chdir(tmp_path)
     demo = Path(__file__).resolve().parents[2] / "demos" / "dataset_hospitals.py"
     runpy.run_path(str(demo), run_name="__main__")
+    (ax,) = shown
+    try:
+        assert ax.collections[0].get_offsets().tolist() == [
+            [339862.852, 6467314.83],
+            [320367.830, 6472467.873],
+        ]
+        assert [label.get_text() for label in ax.texts] == [
+            "Norra Älvsborgs Länssjukhus (NÄL)",
+            "Uddevalla sjukhus",
+        ]
+    finally:
+        plt.close(ax.figure)
+
     path = tmp_path / "output" / "hospitals.html"
     html = path.read_text(encoding="utf-8")
     assert "output/hospitals.html" in capsys.readouterr().out.replace("\\", "/")

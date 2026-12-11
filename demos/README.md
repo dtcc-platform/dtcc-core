@@ -41,7 +41,7 @@ require network access.
 | [dataset_satellite_imagery.py](dataset_satellite_imagery.py) | Sentinel-2 true-colour image from Digital Earth Sweden | `imagery.plot()` |
 | [dataset_weather.py](dataset_weather.py) | SMHI weather stations | `weather.plot("air_temperature")` |
 | [dataset_air_quality.py](dataset_air_quality.py) | SMHI air-quality stations | `air_quality.plot("NO2")` |
-| [dataset_hospitals.py](dataset_hospitals.py) | Published VGR hospital locations around Trollhättan and Uddevalla | Zoomable map in `output/hospitals.html` |
+| [dataset_hospitals.py](dataset_hospitals.py) | Published VGR hospital locations around Trollhättan and Uddevalla | `hospitals.plot(labels=True)` and `output/hospitals.html` |
 | [dataset_healthcare_facilities.py](dataset_healthcare_facilities.py) | VGR primary care centres among reconstructed buildings in Masthugget | LOD2 city preview with named facility markers |
 | [dataset_hydrology.py](dataset_hydrology.py) | SMHI hydrology stations | `hydrology.plot("discharge_daily")` |
 | [dataset_ocean.py](dataset_ocean.py) | SMHI ocean stations | `ocean.plot("sea_level")` |
@@ -76,9 +76,10 @@ Run the hospital map demo from the repository root with:
 uv run python demos/dataset_hospitals.py
 ```
 
-Open `output/hospitals.html` in a browser to zoom and click the hospital
-markers. The demo uses VGR's public hospital locations and Leaflet map assets
-and tiles from the internet.
+The demo opens a plot with labelled hospital positions and saves a zoomable
+map to `output/hospitals.html`. The browser map uses Leaflet assets and
+OpenStreetMap tiles from the internet. The locations come from VGR's public
+hospital dataset.
 
 ## Workflow examples
 

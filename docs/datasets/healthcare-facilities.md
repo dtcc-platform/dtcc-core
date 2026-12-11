@@ -44,7 +44,8 @@ field. Results and exports record the selected distribution and the CSV's
 reported modification time when available.
 
 The [hospital demo](../../demos/dataset_hospitals.py) selects
-`facility_type="hospital"` and saves a zoomable HTML map with `save_map()`.
+`facility_type="hospital"`, opens a labelled plot with `plot(labels=True)`,
+and saves a zoomable HTML map with `save_map()`.
 
 An empty result reports `outside_source_extent` when the requested bounds are
 wholly outside the bounding box of the published points, or `no_matches` when

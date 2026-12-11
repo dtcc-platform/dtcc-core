@@ -144,25 +144,43 @@ class HealthcareFacilityCollection(Object):
         view.save(path)
         return path
 
-    def plot(self, ax=None, *, theme: str = "dark", show: bool = True):
-        """Draw the facility positions on a map in the collection's native CRS."""
+    def plot(
+        self, ax=None, *, theme: str = "dark", labels: bool = False, show: bool = True
+    ):
+        """Plot facility positions in their native CRS, with names when labels is true."""
         from ...plotting.style import (
             DTCC_COLORS,
             add_plot_context,
             apply_dtcc_style,
             get_axes,
+            get_theme,
             show_plot,
         )
 
         ax = get_axes(ax)
         layer = self.to_geojson()
-        coordinates = [
-            feature["geometry"]["coordinates"] for feature in layer["features"]
-        ]
+        features = layer["features"]
+        coordinates = [feature["geometry"]["coordinates"] for feature in features]
         if coordinates:
             eastings, northings = zip(*coordinates, strict=True)
             ax.scatter(eastings, northings, color=DTCC_COLORS["teal"], s=42)
             ax.ticklabel_format(useOffset=False, style="plain")
+            if labels:
+                x_mid = sum(ax.get_xlim()) / 2
+                y_mid = sum(ax.get_ylim()) / 2
+                color = get_theme(theme)["text"]
+                for feature, (x, y) in zip(features, coordinates, strict=True):
+                    dx = 8 if x <= x_mid else -8
+                    dy = 8 if y <= y_mid else -8
+                    ax.annotate(
+                        feature["properties"]["name"],
+                        (x, y),
+                        xytext=(dx, dy),
+                        textcoords="offset points",
+                        ha="left" if dx > 0 else "right",
+                        va="bottom" if dy > 0 else "top",
+                        color=color,
+                    )
         else:
             ax.text(
                 0.5,

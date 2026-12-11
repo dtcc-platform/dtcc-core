@@ -9,3 +9,4 @@ hospitals = dtcc.datasets.healthcare_facilities(
 )
 hospitals.info()
 print(hospitals.save_map("output/hospitals.html"))
+hospitals.plot(labels=True)
