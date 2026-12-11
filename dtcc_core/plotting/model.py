@@ -411,6 +411,8 @@ def _plot_model(
     show,
     projection=None,
     map_options=None,
+    mesh_facecolors=None,
+    polygon_edgecolor=None,
 ):
     if (
         isinstance(max_elements, bool)
@@ -499,6 +501,8 @@ def _plot_model(
         [],
         [],
     )
+    edgecolors = []
+    polygon_edgecolor = polygon_edgecolor or get_theme(theme)["grid"]
     numeric_points, numeric_values, numeric_metadata = [], [], []
     notes, labels = set(), {}
     remaining = max_elements
@@ -514,7 +518,7 @@ def _plot_model(
         "PlantCover": "#78A55B",
     }
 
-    def add(kind, coordinates, color):
+    def add(kind, coordinates, color, edgecolor=None):
         nonlocal remaining
         if remaining <= 0:
             notes.add("Display budget reached")
@@ -526,6 +530,8 @@ def _plot_model(
         if kind == "polygon":
             polygons.append(coordinates)
             polygon_colors.append(color)
+            if mesh_facecolors:
+                edgecolors.append(polygon_edgecolor if edgecolor is None else edgecolor)
         elif kind == "line":
             lines.append(coordinates)
             line_colors.append(color)
@@ -600,8 +606,13 @@ def _plot_model(
             else:
                 add("polygon", world(g.vertices), color)
         elif isinstance(g, Mesh):
+            colors = mesh_facecolors.get(id(g)) if mesh_facecolors else None
             for i in _indices(len(g.faces), n, notes):
-                add("polygon", world(g.vertices[g.faces[i]]), color)
+                vertices = world(g.vertices[g.faces[i]])
+                if colors is None:
+                    add("polygon", vertices, color)
+                else:
+                    add("polygon", vertices, colors[i], edgecolor=colors[i])
         elif isinstance(g, VolumeMesh):
             notes.add("Volume mesh shown as tetrahedral wireframes")
             for i in _indices(len(g.cells), max(1, n // 6), notes):
@@ -717,7 +728,7 @@ def _plot_model(
             Poly3DCollection(
                 polygons,
                 facecolors=polygon_colors,
-                edgecolors=get_theme(theme)["grid"],
+                edgecolors=edgecolors or polygon_edgecolor,
                 linewidths=0.25,
             )
         )

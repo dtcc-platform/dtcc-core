@@ -335,31 +335,126 @@ def _map_features(html):
     return collection["features"]
 
 
+@pytest.fixture
+def hospital_campuses(monkeypatch):
+    from io import BytesIO
+
+    import numpy as np
+    from affine import Affine
+    from PIL import Image
+
+    from dtcc_core.io import _http_client
+
+    @contextmanager
+    def map_client(**kwargs):
+        class MapClient:
+            def bytes(self, url, *, params, headers):
+                map_requests.append(params)
+                assert params["REQUEST"] == "GetMap"
+                assert params["SRS"] == "EPSG:3857"
+                width, height = int(params["WIDTH"]), int(params["HEIGHT"])
+                image = Image.new("RGB", (width, height), "blue")
+                image.paste("green", (0, height // 2, width, height))
+                with BytesIO() as data:
+                    image.save(data, format="PNG")
+                    return data.getvalue()
+
+        yield MapClient()
+
+    def campus_city(*, bounds, lod):
+        assert lod == "lod2"
+        requested.append(bounds)
+        xmin, ymin, xmax, ymax = bounds.tuple
+        x, y = (xmin + xmax) / 2, (ymin + ymax) / 2
+        terrain = dtcc.model.Terrain()
+        terrain.add_geometry(
+            dtcc.model.Mesh(
+                vertices=np.array(
+                    [
+                        [xmin, ymin, 10],
+                        [xmax, ymin, 10],
+                        [xmax, ymax, 10],
+                        [xmin, ymax, 10],
+                    ]
+                ),
+                faces=np.array([[0, 1, 2], [0, 2, 3]]),
+            )
+        )
+        terrain.add_geometry(
+            dtcc.model.Raster(
+                data=np.full((2, 2), 10.0),
+                georef=Affine((xmax - xmin) / 2, 0, xmin, 0, (ymin - ymax) / 2, ymax),
+                crs="EPSG:3006",
+            )
+        )
+        building = dtcc.model.Building()
+        building.add_geometry(
+            dtcc.model.Surface(
+                vertices=np.array(
+                    [[x - 5, y - 5, 20], [x + 5, y - 5, 20], [x, y + 5, 24]]
+                )
+            ),
+            dtcc.model.GeometryType.LOD2,
+        )
+        city = dtcc.model.City()
+        city.add_terrain(terrain)
+        city.add_building(building)
+        return city
+
+    requested = []
+    map_requests = []
+    monkeypatch.setattr(dtcc.datasets, "city", campus_city)
+    monkeypatch.setattr(_http_client, "http_client", map_client)
+    return requested, map_requests
+
+
 def test_hospital_demo_shows_plot_and_saves_map(
-    hospitals, tmp_path, monkeypatch, capsys
+    hospitals, hospital_campuses, tmp_path, monkeypatch, capsys
 ):
     import runpy
     from pathlib import Path
 
     import matplotlib.pyplot as plt
+    from matplotlib.colors import to_rgba
+    from pyproj import Transformer
 
     shown = []
-    monkeypatch.setattr(plt, "show", lambda: shown.append(plt.gca()))
+    requested, map_requests = hospital_campuses
+    monkeypatch.setattr(plt, "show", lambda: shown.append(plt.gcf()))
     monkeypatch.chdir(tmp_path)
     demo = Path(__file__).resolve().parents[2] / "demos" / "dataset_hospitals.py"
     runpy.run_path(str(demo), run_name="__main__")
-    (ax,) = shown
+    (figure,) = shown
     try:
-        assert ax.collections[0].get_offsets().tolist() == [
-            [339862.852, 6467314.83],
-            [320367.830, 6472467.873],
-        ]
-        assert [label.get_text() for label in ax.texts] == [
-            "Norra Älvsborgs Länssjukhus (NÄL)",
-            "Uddevalla sjukhus",
-        ]
+        figure.canvas.draw()
+        project = Transformer.from_crs(3006, 3857, always_xy=True)
+        for ax, facility, bounds, params in zip(
+            figure.axes, hospitals.facilities(), requested, map_requests, strict=True
+        ):
+            point = facility.get_geometry(id="location")
+            assert bounds.tuple == pytest.approx(
+                (point.x - 280, point.y - 260, point.x + 280, point.y + 260)
+            )
+            assert tuple(map(float, params["BBOX"].split(","))) == pytest.approx(
+                project.transform_bounds(*bounds.tuple)
+            )
+            assert ax.name == "3d"
+            assert ax.get_title() == facility.attributes["name"]
+            (marker,) = ax.lines
+            x, y, z = marker.get_data_3d()
+            assert tuple(x) == (point.x, point.x)
+            assert tuple(y) == (point.y, point.y)
+            assert z[0] == 10 and z[1] > 24
+            assert marker.get_marker() == "P"
+            (geometry,) = ax.collections
+            assert {tuple(color) for color in geometry.get_facecolors()} == {
+                to_rgba("blue"),
+                to_rgba("green"),
+                to_rgba("#E6CC79"),
+            }
+            assert any("TopPlusOpen" in text.get_text() for text in ax.texts)
     finally:
-        plt.close(ax.figure)
+        plt.close(figure)
 
     path = tmp_path / "output" / "hospitals.html"
     html = path.read_text(encoding="utf-8")
@@ -370,9 +465,11 @@ def test_hospital_demo_shows_plot_and_saves_map(
     assert uddevalla["properties"]["name"] == "Uddevalla sjukhus"
     assert "VGR · Sjukhus · 2024-06-28" in html
 
+
+def test_hospital_map_escapes_metadata(hospitals, tmp_path):
     hospitals.facilities()[0].attributes["name"] = "</script><b>Hospital</b>"
     hospitals.attributes["source_name"] = "{{ 7 * 7 }}"
-    hospitals.save_map(path)
+    path = hospitals.save_map(tmp_path / "hospitals.html")
     html = path.read_text(encoding="utf-8")
     assert _map_features(html)[0]["properties"]["name"] == (
         "&lt;/script&gt;&lt;b&gt;Hospital&lt;/b&gt;"
