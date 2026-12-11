@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 
 import numpy as np
-from pydantic import Field, field_validator
+from pydantic import ConfigDict, Field, SecretStr, field_validator
 
 from ..common import info, warning
 from ..common.progress import ProgressTracker, report_progress
@@ -47,6 +47,9 @@ GTFSFeed = Literal["regional", "sweden"]
 class TransitVehiclesArgs(DatasetBaseArgs):
     """Arguments for the live public transport vehicle dataset."""
 
+    # Validation errors would otherwise echo a credential passed under a wrong name.
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     modes: tuple[TransitMode, ...] | None = Field(
         None,
         description=(
@@ -73,15 +76,19 @@ class TransitVehiclesArgs(DatasetBaseArgs):
         "regional",
         description='Trafiklab GTFS feed family: "regional" or "sweden".',
     )
-    api_key: str | None = Field(
+    # Credentials: exclude=True keeps them out of DatasetContext, every manifest
+    # and every upload; SecretStr masks them in repr and str.
+    api_key: SecretStr | None = Field(
         None,
+        exclude=True,
         description=(
             "Trafiklab API key. If omitted, TRAFIKLAB_API_KEY or "
             "SAMTRAFIKEN_API_KEY is used."
         ),
     )
-    vasttrafik_authentication_key: str | None = Field(
+    vasttrafik_authentication_key: SecretStr | None = Field(
         None,
+        exclude=True,
         description=(
             "Västtrafik Autentiseringsnyckel / Authentication key. Create an "
             "application at https://developer.vasttrafik.se/, subscribe that "
@@ -548,7 +555,7 @@ def _build_transit_vehicles(
                         dataset_name=dataset_name,
                         bounds_wgs84=bounds_wgs84,
                         requested_modes=modes,
-                        api_key=args.api_key,
+                        api_key=_secret(args.api_key),
                         operators=args.operators,
                         feed=args.feed,
                         timeout_s=args.timeout_s,
@@ -561,7 +568,7 @@ def _build_transit_vehicles(
                         dataset_name=dataset_name,
                         bounds_wgs84=bounds_wgs84,
                         requested_modes=modes,
-                        authentication_key=args.vasttrafik_authentication_key,
+                        authentication_key=_secret(args.vasttrafik_authentication_key),
                         timeout_s=args.timeout_s,
                         include_unknown_modes=args.include_unknown_modes,
                         strict_live=args.strict_live,
@@ -656,6 +663,10 @@ def _build_transit_vehicles(
             if args.format == "pb":
                 return collection.to_proto().SerializeToString()
             return collection
+
+
+def _secret(value: SecretStr | None) -> str | None:
+    return None if value is None else value.get_secret_value()
 
 
 def _select_providers(
