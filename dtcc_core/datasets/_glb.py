@@ -189,10 +189,10 @@ def _glb_geometry(model, points, lines):
 
     mesh, parts, sources, notes = model, None, [], []
     if isinstance(model, (BuildingCollection, City)):
-        mesh, parts, sources = _glb_building_parts(model.buildings)
+        mesh, parts, sources, notes = _glb_building_parts(model.buildings)
         if len(parts) < len(model.buildings):
             count = len(model.buildings)
-            notes = [f"{count - len(parts)} of {count}{_UNMESHED_BUILDINGS}"]
+            notes.append(f"{count - len(parts)} of {count}{_UNMESHED_BUILDINGS}")
     if isinstance(model, City):
         mesh, parts, terrain_sources = _glb_city_parts(model, mesh, parts)
         sources += terrain_sources
@@ -402,6 +402,10 @@ _UNMESHED_BUILDINGS = (
     " buildings have no LOD1, LOD2 or LOD3 MultiSurface geometry to mesh"
 )
 
+# Part of the manifest warning that names a building whose surfaces a GLB
+# repaired or left out.
+_UNMESHABLE_SURFACES = " surfaces could not be meshed as given"
+
 # Ends the manifest warning that counts the streamlines a GLB leaves out.
 _SHORT_STREAMLINES = " streamlines have fewer than two vertices"
 
@@ -467,14 +471,16 @@ def _glb_point_attributes(cloud):
 
 
 def _glb_building_parts(buildings):
-    """Return the merged mesh, GLB parts and CRS sources of ``buildings``.
+    """Return the merged mesh, GLB parts, CRS sources and notes of ``buildings``.
 
     The buildings are in their exported frame. Each building is meshed from
     the first of its LOD3, LOD2 and LOD1 geometries, flattened over its
     parts, that is a MultiSurface whose mesh has faces, with
     ``mesh(weld=True, snap=0.005)`` as the buildings Dataset meshes LOD1. Its
     fields, time series and semantic regions are not written, so a
-    geometry-only copy is meshed. A building without such a geometry is left
+    geometry-only copy is meshed. A surface that cannot be meshed as given is
+    repaired or left out (``_glb_mesh_lod``), and a note names the building,
+    the LoD and the counts. A building without such a geometry is left
     out. The
     parts, for ``_write_gltf``, are one ``(id, face indices, extras)`` per
     meshed building, in order. The extras are the attributes, checked as canonical
@@ -492,7 +498,7 @@ def _glb_building_parts(buildings):
     from ..model.object.dataset_collections import _descendants
     from ..model.object.object import _validate_attributes
 
-    vertices, faces, parts, sources = [], [], [], []
+    vertices, faces, parts, sources, notes = [], [], [], [], []
     vertex_count = face_count = 0
     for building in buildings:
         nodes = (building, *_descendants(building))
@@ -506,7 +512,13 @@ def _glb_building_parts(buildings):
             geometry = building.flatten_geometry(lod)
             if not isinstance(geometry, MultiSurface):
                 continue
-            part = geometry.copy(geometry_only=True).mesh(weld=True, snap=0.005)
+            part, failed, repaired = _glb_mesh_lod(geometry)
+            if failed:
+                notes.append(
+                    f"building {building.id}: {failed} of {len(geometry.surfaces)} "
+                    f"{lod.name}{_UNMESHABLE_SURFACES} ({repaired} repaired, "
+                    f"{failed - repaired} left out)"
+                )
             if len(part.faces) > 0:
                 break
         else:
@@ -531,9 +543,67 @@ def _glb_building_parts(buildings):
             sources += [node, declared, *getattr(declared, "surfaces", [])]
     sources = [source for source in sources if source is not None]
     if not parts:
-        return Mesh(), [], sources
+        return Mesh(), [], sources, notes
     mesh = Mesh(vertices=np.vstack(vertices), faces=np.vstack(faces))
-    return mesh, parts, sources
+    return mesh, parts, sources, notes
+
+
+def _glb_mesh_lod(geometry):
+    """Return the mesh of one building LoD and its failed and repaired counts.
+
+    ``geometry`` is meshed as a geometry-only copy with
+    ``mesh(weld=True, snap=0.005)``. When that raises, each surface is meshed
+    on its own: one that fails is cleaned with ``clean_surface``, which keeps
+    its largest valid part, and meshed again (repaired), or else left out.
+    A failing surface with non-finite coordinates raises, and so does the
+    original error when no surface fails on its own.
+    """
+    import contextlib
+
+    import numpy as np
+
+    from ..builder.meshing.backends import resolve_2d_mesher
+    from ..builder.meshing.meshing import (
+        _mesh_surface_local,
+        _with_transform,
+        merge_meshes,
+    )
+    from ..builder.meshing.orientation import orient_faces_consistently
+    from ..builder.polygons.surface import clean_surface
+    from ..model import Mesh
+
+    copy = geometry.copy(geometry_only=True)
+    try:
+        return copy.mesh(weld=True, snap=0.005), 0, 0
+    except (ValueError, RuntimeError) as error:
+        failure = error
+    # Outside the per-surface catch: an unknown backend name still raises.
+    mesher = resolve_2d_mesher()
+    meshes, failed, repaired = [], 0, 0
+    for surface in copy.surfaces:
+        try:
+            meshes.append(_mesh_surface_local(surface, None, mesher))
+            continue
+        except (ValueError, RuntimeError):
+            rings = [surface.vertices, *surface.holes]
+            if not all(np.isfinite(ring).all() for ring in rings):
+                raise
+        failed += 1
+        with contextlib.suppress(ValueError, RuntimeError):
+            cleaned = clean_surface(surface)
+            if cleaned is not None:
+                meshes.append(_mesh_surface_local(cleaned, None, mesher))
+                repaired += 1
+    if not failed:
+        raise failure
+    meshes = [mesh for mesh in meshes if len(mesh.faces) > 0]
+    # As mesh_multisurface assembles the surfaces it meshes one by one.
+    mesh = (
+        orient_faces_consistently(merge_meshes(meshes, weld=True, snap=0.005))
+        if meshes
+        else Mesh()
+    )
+    return _with_transform(mesh, copy), failed, repaired
 
 
 def _glb_city_parts(city, buildings, parts):

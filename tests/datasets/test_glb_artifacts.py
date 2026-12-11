@@ -1484,10 +1484,10 @@ def _later_part(tag):
 )
 def test_glb_buildings_are_written_without_their_time_series(tmp_path, make, tag):
     # Triangulation refuses a series it cannot transfer, and GLB writes none.
-    expected, _, _ = glb_module._glb_building_parts([make(lambda lod1: None)])
+    expected, _, _, _ = glb_module._glb_building_parts([make(lambda lod1: None)])
     tagged = make(tag)
 
-    mesh, _, _ = glb_module._glb_building_parts([tagged])
+    mesh, _, _, _ = glb_module._glb_building_parts([tagged])
 
     assert np.array_equal(mesh.vertices, expected.vertices)
     assert np.array_equal(mesh.faces, expected.faces)
@@ -1500,10 +1500,10 @@ def test_glb_building_falls_back_past_an_empty_lod(tmp_path, neighbour):
     building = _building("a")
     building.add_geometry(MultiSurface(), GeometryType.LOD2)
     neighbours = [_building("b", x=319900.0)] if neighbour else []
-    expected, _, _ = glb_module._glb_building_parts([_building("a")])
+    expected, _, _, _ = glb_module._glb_building_parts([_building("a")])
 
     package, _ = _export(_collection(building, *neighbours), tmp_path / "pkg")
-    mesh, parts, _ = glb_module._glb_building_parts([building])
+    mesh, parts, _, _ = glb_module._glb_building_parts([building])
 
     assert [part[0] for part in parts] == ["a"]
     assert np.array_equal(mesh.vertices, expected.vertices)
@@ -1621,6 +1621,110 @@ def test_glb_buildings_with_an_empty_mesh_are_left_out(tmp_path):
 
     assert [gltf.nodes[index].name for index in root.children] == ["a"]
     assert package.manifest.warnings == [f"1 of 2{UNMESHED}"]
+
+
+# A front wall drawn in the wrong order: its sloped edge crosses its base, so
+# the ring is a bowtie, as on 4 walls of DenHaag_01. Cleaning keeps the
+# larger triangle.
+BOWTIE = np.array(
+    [
+        [319880.0, 6397880.0, 3.0],
+        [319890.0, 6397880.0, 20.0],
+        [319890.0, 6397880.0, 3.5],
+        [319880.0, 6397880.0, 3.5],
+    ]
+)
+# Collinear: no plane, nothing to repair.
+ZERO_AREA = np.array(
+    [[319880.0, 6397880.0, 3.0], [319885.0, 6397880.0, 3.0], [319890.0, 6397880.0, 3.0]]
+)
+
+
+def _with_lod2(*walls):
+    """Building "a" with a LOD2 of its LOD1 block's surfaces plus ``walls``."""
+    building = _building("a")
+    block = building.get_geometry(GeometryType.LOD1)
+    surfaces = [*block.surfaces, *(Surface(vertices=wall) for wall in walls)]
+    building.add_geometry(MultiSurface(surfaces=surfaces), GeometryType.LOD2)
+    return building
+
+
+@pytest.mark.parametrize(
+    "make",
+    [_collection, lambda *buildings: _city(*buildings)],
+    ids=["collection", "city"],
+)
+@pytest.mark.parametrize(
+    "wall, counts",
+    [(BOWTIE, "1 repaired, 0 left out"), (ZERO_AREA, "0 repaired, 1 left out")],
+    ids=["bowtie", "zero-area"],
+)
+def test_glb_building_surfaces_that_cannot_be_meshed_are_named(
+    tmp_path, make, wall, counts
+):
+    # One such surface used to fail the whole export.
+    building = _with_lod2(wall)
+    total = len(building.get_geometry(GeometryType.LOD2).surfaces)
+    block, _, _, _ = glb_module._glb_building_parts([_with_lod2()])
+
+    package, _ = _export(make(building, _building("b", x=319900.0)), tmp_path / "p")
+    mesh, parts, _, notes = glb_module._glb_building_parts([building])
+
+    note = (
+        f"building a: 1 of {total} LOD2 surfaces could not be meshed as given "
+        f"({counts})"
+    )
+    assert notes == [note]
+    assert package.manifest.warnings == [note]
+    assert [part[0] for part in parts] == ["a"]
+    if wall is ZERO_AREA:
+        # The surfaces that mesh are assembled as mesh() assembles them.
+        assert np.array_equal(mesh.vertices, block.vertices)
+        assert np.array_equal(mesh.faces, block.faces)
+    else:
+        assert len(mesh.faces) == len(block.faces) + 1
+        assert mesh.vertices[:, 2].max() == 20.0
+
+
+def test_glb_building_falls_back_past_a_lod_that_cannot_be_meshed(tmp_path):
+    building = _building("a")
+    zero = MultiSurface(surfaces=[Surface(vertices=ZERO_AREA)])
+    building.add_geometry(zero, GeometryType.LOD2)
+    expected, _, _, _ = glb_module._glb_building_parts([_building("a")])
+
+    package, _ = _export(_collection(building), tmp_path / "pkg")
+    mesh, _, _, _ = glb_module._glb_building_parts([building])
+
+    assert np.array_equal(mesh.faces, expected.faces)
+    assert package.manifest.warnings == [
+        "building a: 1 of 1 LOD2 surfaces could not be meshed as given "
+        "(0 repaired, 1 left out)"
+    ]
+
+
+@pytest.mark.parametrize("name", ["pkg", "pkg.dtccpkg"])
+def test_glb_unmeshable_surface_notes_are_not_carried_over(tmp_path, name):
+    first_package, _ = _export(
+        _collection(_with_lod2(BOWTIE)), tmp_path / f"first-{name}"
+    )
+
+    restored = load_model_package(tmp_path / f"first-{name}")
+    restored.buildings[0].add_geometry(
+        _building("a").get_geometry(GeometryType.LOD1), GeometryType.LOD2
+    )
+    second_package, _ = _export(restored, tmp_path / f"second-{name}")
+
+    assert len(first_package.manifest.warnings) == 1
+    assert second_package.manifest.warnings == []
+
+
+def test_glb_unknown_mesher_still_raises(tmp_path, monkeypatch):
+    # The repair path catches meshing errors, not a misconfigured backend.
+    monkeypatch.setenv("DTCC_2D_MESHER", "bogus")
+
+    with pytest.raises(ValueError, match="bogus"):
+        _export(_collection(_with_lod2(BOWTIE)), tmp_path / "pkg")
+    assert not (tmp_path / "pkg").exists()
 
 
 def _declared_3008(cleared=None):
@@ -2293,7 +2397,7 @@ def _far_city():
     city = _full_city()
     mesh = city.terrain.mesh
     mesh.vertices = np.vstack([mesh.vertices, FAR])
-    buildings, _, _ = glb_module._glb_building_parts(city.buildings)
+    buildings, _, _, _ = glb_module._glb_building_parts(city.buildings)
     return city, np.vstack([CITY_TERRAIN, buildings.vertices])
 
 

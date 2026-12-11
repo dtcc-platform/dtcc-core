@@ -17,6 +17,7 @@ from pathlib import Path
 
 from dtcc_core.datasets._glb import (
     _SHORT_STREAMLINES,
+    _UNMESHABLE_SURFACES,
     _UNMESHED_BUILDINGS,
     _GlbArtifact,
     _prepare_glb_artifact,
@@ -188,7 +189,8 @@ def export_model_package(
     BuildingCollection gives one child node per building with LOD1, LOD2 or
     LOD3 MultiSurface geometry, named by the building id, with the id and
     the attributes as node extras; the manifest warnings count the
-    buildings left out. A City gives a ``terrain`` child node with its
+    buildings left out, and name each building with surfaces that could not
+    be meshed as given, which are cleaned and meshed again or left out. A City gives a ``terrain`` child node with its
     terrain mesh, then a ``buildings`` child node holding those building
     nodes. A PointCloud of at most 2,000,000 points gives one POINTS
     primitive, with its classification and intensity as raw attributes and
@@ -379,13 +381,20 @@ def _write_directory_package(
 
         manifest.schema_version = CANONICAL_MANIFEST_VERSION
         manifest.health = context.health
-        # A restored context can carry the counts of an earlier GLB; only this
-        # export's own GLB counts are written.
+        # A restored context can carry the notes of an earlier GLB; only this
+        # export's own GLB notes are written.
         counts = "|".join(map(re.escape, (_UNMESHED_BUILDINGS, _SHORT_STREAMLINES)))
+        surfaces = re.escape(_UNMESHABLE_SURFACES)
         manifest.warnings = [
             text
             for text in context.warnings
             if not re.fullmatch(rf"\d+ of \d+(?:{counts})", text)
+            and not re.fullmatch(
+                rf"building .*: \d+ of \d+ LOD[123]{surfaces}"
+                r" \(\d+ repaired, \d+ left out\)",
+                text,
+                flags=re.DOTALL,
+            )
         ]
         if mesh_artifact is not None:
             manifest.warnings += mesh_artifact.warnings

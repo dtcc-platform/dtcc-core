@@ -284,8 +284,13 @@ differs between two runs, and so between `buildings` and `city`. Match such
 buildings on a source identifier among the attributes, such as
 `objektidentitet` in the default `LM` footprints, which several footprints can
 share. A building is meshed from the first of LOD3, LOD2 and LOD1 that is a
-MultiSurface, without its semantic regions. One without, or whose mesh has no
-triangles, is left out, and the manifest's `warnings` count those buildings.
+MultiSurface, without its semantic regions. A surface that cannot be meshed
+as given, such as a ring that crosses itself or has no area, does not fail the
+export: it is cleaned, keeping its largest valid part, and meshed again, or else
+left out, and a manifest warning names the building, the LoD and how many of its
+surfaces were repaired or left out. A building without such a MultiSurface, or
+whose mesh has no triangles, is left out, and the manifest's `warnings` count
+those buildings.
 
 A point cloud has one vertex per point and no indices. `_CLASSIFICATION` and
 `_INTENSITY` hold its raw values when it has them; with a classification,
@@ -300,9 +305,10 @@ of one line, never two lines. `GLTFLoader` makes a `LineSegments`, which WebGL
 draws one pixel wide. A streamline with fewer than two vertices is left out,
 and the manifest's `warnings` count those streamlines.
 
-A count of buildings or streamlines left out describes its own GLB. Loading
-the package restores it into the model's Dataset Context, but every canonical
-export, in any format, leaves it out of the new manifest; a GLB writes its own.
+A count of buildings or streamlines left out, and a building's repaired or
+left-out surfaces, describe their own GLB. Loading the package restores them
+into the model's Dataset Context, but every canonical export, in any format,
+leaves them out of the new manifest; a GLB writes its own.
 
 A Mesh or streamlines with Fields carry one: the one `field=` names, else the
 only one, else the product's glb `field` default (`speed` for streamlines);
