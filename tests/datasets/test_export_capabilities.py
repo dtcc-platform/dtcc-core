@@ -87,19 +87,13 @@ def test_every_builtin_dataset_declares_each_product():
     for name, entry in (param.values for param in ENTRIES):
         declared = {key for (key,) in _violations(entry)}
         assert declared == VIOLATIONS.get((name, entry["product"]), set()), name
-        reason = (
-            REASON_TILES
-            if (name, entry["product"]) == ("orthophoto", "tiles")
-            else REASON_3D
-        )
-        if name == "weather_history":
-            reason = REASON_HISTORY
-        assert [e["reason"] for e in entry["exclusions"]] in ([], [reason]), name
         reasons = [REASON_3D]
         if (name, entry["product"]) == ("orthophoto", "tiles"):
             reasons = [REASON_TILES]
         elif (name, entry["product"]) in VOLUMES:
             reasons = [REASON_3D, REASON_VOLUME_GLB]
+        elif name == "weather_history":
+            reasons = [REASON_HISTORY]
         assert [e["reason"] for e in entry["exclusions"]] in ([], reasons), name
 
 

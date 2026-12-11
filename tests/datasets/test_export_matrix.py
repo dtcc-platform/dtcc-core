@@ -923,7 +923,7 @@ def test_python_only_temporal_collection_refuses_lossy_export(tmp_path, monkeypa
     with producing(case, tmp_path, monkeypatch) as run:
         assert len(run.result) == 3
         run.arm()
-        for fmt in (None, "geojson", "png", "tif"):
+        for fmt in (None, "geojson", "png", "tif", "glb"):
             target = tmp_path / "unsupported.dtccpkg"
             with pytest.raises(ValueError, match="unsupported"):
                 run.result.export(target, canonical=True, format=fmt)
