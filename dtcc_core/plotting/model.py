@@ -399,6 +399,32 @@ def _plot_class_raster(raster, hints, *, ax, max_elements, theme, show):
     return ax
 
 
+def _polygon_path(rings):
+    from matplotlib.path import Path
+
+    vertices, codes = [], []
+    for ring in rings:
+        vertices.append(np.vstack([ring, ring[0]]))
+        ring_codes = np.full(len(ring) + 1, Path.LINETO, dtype=np.uint8)
+        ring_codes[0], ring_codes[-1] = Path.MOVETO, Path.CLOSEPOLY
+        codes.append(ring_codes)
+    return np.concatenate(vertices), np.concatenate(codes)
+
+
+def _ring_area_vector(ring):
+    local = ring - ring[0]
+    return np.cross(local, np.roll(local, -1, axis=0)).sum(axis=0)
+
+
+def _surface_path(surface):
+    normal = _ring_area_vector(surface.vertices)
+    rings = [surface.vertices]
+    for hole in surface.holes:
+        if len(hole) >= 3:
+            rings.append(hole[::-1] if _ring_area_vector(hole) @ normal > 0 else hole)
+    return _polygon_path(rings)
+
+
 def _plot_model(
     root,
     *,
@@ -411,7 +437,7 @@ def _plot_model(
     show,
     projection=None,
     map_options=None,
-    mesh_facecolors=None,
+    terrain_texture=None,
     polygon_edgecolor=None,
 ):
     if (
@@ -501,7 +527,8 @@ def _plot_model(
         [],
         [],
     )
-    edgecolors = []
+    polygon_codes = []
+    terrain_vertices = None
     polygon_edgecolor = polygon_edgecolor or get_theme(theme)["grid"]
     numeric_points, numeric_values, numeric_metadata = [], [], []
     notes, labels = set(), {}
@@ -518,7 +545,7 @@ def _plot_model(
         "PlantCover": "#78A55B",
     }
 
-    def add(kind, coordinates, color, edgecolor=None):
+    def add(kind, coordinates, color, codes=None):
         nonlocal remaining
         if remaining <= 0:
             notes.add("Display budget reached")
@@ -530,8 +557,7 @@ def _plot_model(
         if kind == "polygon":
             polygons.append(coordinates)
             polygon_colors.append(color)
-            if mesh_facecolors:
-                edgecolors.append(polygon_edgecolor if edgecolor is None else edgecolor)
+            polygon_codes.append(codes)
         elif kind == "line":
             lines.append(coordinates)
             line_colors.append(color)
@@ -540,7 +566,7 @@ def _plot_model(
             point_colors.append(color)
 
     def draw(g, owner, rep_id, color, inherited=None):
-        nonlocal remaining
+        nonlocal remaining, terrain_vertices
         if remaining <= 0:
             notes.add("Display budget reached")
             return
@@ -600,19 +626,16 @@ def _plot_model(
             if not len(g.vertices):
                 return
             if g.holes:
-                notes.add("Holed surfaces shown as ring outlines")
-                for ring in [g.vertices, *g.holes]:
-                    add("line", world(np.vstack([ring, ring[:1]])), color)
+                vertices, codes = _surface_path(g)
+                add("polygon", world(vertices), color, codes)
             else:
                 add("polygon", world(g.vertices), color)
         elif isinstance(g, Mesh):
-            colors = mesh_facecolors.get(id(g)) if mesh_facecolors else None
+            if terrain_texture is not None and g is terrain_texture[0]:
+                terrain_vertices = world(g.vertices)
+                return
             for i in _indices(len(g.faces), n, notes):
-                vertices = world(g.vertices[g.faces[i]])
-                if colors is None:
-                    add("polygon", vertices, color)
-                else:
-                    add("polygon", vertices, colors[i], edgecolor=colors[i])
+                add("polygon", world(g.vertices[g.faces[i]]), color)
         elif isinstance(g, VolumeMesh):
             notes.add("Volume mesh shown as tetrahedral wireframes")
             for i in _indices(len(g.cells), max(1, n // 6), notes):
@@ -707,6 +730,8 @@ def _plot_model(
             "A single colour scale requires matching field names, units and component counts"
         )
     all_points = [*polygons, *lines, *numeric_points]
+    if terrain_vertices is not None:
+        all_points.append(terrain_vertices)
     if points:
         all_points.append(np.asarray(points))
     valid = [p[np.all(np.isfinite(p), axis=1)] for p in all_points if len(p)]
@@ -722,16 +747,28 @@ def _plot_model(
     apply_dtcc_style(
         ax, theme=theme, axis="off", title=f"{type(root).__name__} preview"
     )
+    if terrain_vertices is not None:
+        from ._terrain_image import _TerrainImage
+
+        mesh, bitmap, texels = terrain_texture
+        ax.add_artist(_TerrainImage(ax, terrain_vertices, mesh.faces, bitmap, texels))
     if polygons:
         # One collection lets Matplotlib depth-sort terrain and buildings together.
-        ax.add_collection3d(
-            Poly3DCollection(
-                polygons,
-                facecolors=polygon_colors,
-                edgecolors=edgecolors or polygon_edgecolor,
-                linewidths=0.25,
-            )
+        has_holes = any(codes is not None for codes in polygon_codes)
+        surfaces = Poly3DCollection(
+            [] if has_holes else polygons,
+            facecolors=polygon_colors,
+            edgecolors=polygon_edgecolor,
+            linewidths=0.25,
         )
+        if has_holes:
+            paths = [
+                _polygon_path([vertices]) if codes is None else (vertices, codes)
+                for vertices, codes in zip(polygons, polygon_codes, strict=True)
+            ]
+            vertices, codes = zip(*paths, strict=True)
+            surfaces.set_verts_and_codes(vertices, codes)
+        ax.add_collection3d(surfaces)
     if lines:
         ax.add_collection3d(Line3DCollection(lines, colors=line_colors, linewidths=0.7))
     if points:

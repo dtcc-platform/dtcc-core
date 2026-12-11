@@ -53,12 +53,10 @@ def _terrain_basemap(mesh, crs):
     project = Transformer.from_crs(crs, _MAP_CRS, always_xy=True)
     map_x, map_y = project.transform(vertices[:, 0], vertices[:, 1])
     xmin, ymin, xmax, ymax = map_x.min(), map_y.min(), map_x.max(), map_y.max()
-    rgb = _download_basemap((xmin, ymin, xmax, ymax))
-
-    x, y = np.column_stack((map_x, map_y))[mesh.faces].mean(axis=1).T
-    rows = ((ymax - y) / (ymax - ymin) * _MAP_SIZE).astype(int)
-    cols = ((x - xmin) / (xmax - xmin) * _MAP_SIZE).astype(int)
-    return rgb[rows.clip(0, _MAP_SIZE - 1), cols.clip(0, _MAP_SIZE - 1)] / 255
+    bitmap = _download_basemap((xmin, ymin, xmax, ymax))
+    rows = (ymax - map_y) / (ymax - ymin) * _MAP_SIZE - 0.5
+    cols = (map_x - xmin) / (xmax - xmin) * _MAP_SIZE - 0.5
+    return mesh, bitmap, np.column_stack((rows, cols))
 
 
 def plot_healthcare_context(city, facilities, *, ax=None, basemap=False, show=True):
@@ -76,7 +74,7 @@ def plot_healthcare_context(city, facilities, *, ax=None, basemap=False, show=Tr
     terrain = city.terrain
     if terrain.raster is None:
         raise ValueError("Healthcare context plots require an elevation raster")
-    facecolors = None
+    texture = None
     if basemap:
         mesh = terrain.mesh
         if mesh is None or not len(mesh.faces):
@@ -86,7 +84,7 @@ def plot_healthcare_context(city, facilities, *, ax=None, basemap=False, show=Tr
             or terrain.raster.crs
             or resolve_source_crs(city, [terrain, mesh])
         )
-        facecolors = {id(mesh): _terrain_basemap(mesh, crs)}
+        texture = _terrain_basemap(mesh, crs)
 
     preview = copy(city)
     preview.geometry = city.geometry.copy()
@@ -104,7 +102,7 @@ def plot_healthcare_context(city, facilities, *, ax=None, basemap=False, show=Tr
         max_elements=250_000,
         theme="light",
         show=False,
-        mesh_facecolors=facecolors,
+        terrain_texture=texture,
         polygon_edgecolor="#26352D55",
     )
     ax.view_init(elev=42, azim=-70)

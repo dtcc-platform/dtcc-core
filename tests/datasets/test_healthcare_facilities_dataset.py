@@ -391,8 +391,23 @@ def hospital_campuses(monkeypatch):
         building.add_geometry(
             dtcc.model.Surface(
                 vertices=np.array(
-                    [[x - 5, y - 5, 20], [x + 5, y - 5, 20], [x, y + 5, 24]]
-                )
+                    [
+                        [x - 40, y + 35, 24],
+                        [x + 40, y + 35, 24],
+                        [x + 40, y + 115, 24],
+                        [x - 40, y + 115, 24],
+                    ]
+                ),
+                holes=[
+                    np.array(
+                        [
+                            [x - 15, y + 60, 24],
+                            [x + 15, y + 60, 24],
+                            [x + 15, y + 90, 24],
+                            [x - 15, y + 90, 24],
+                        ]
+                    )
+                ],
             ),
             dtcc.model.GeometryType.LOD2,
         )
@@ -408,6 +423,26 @@ def hospital_campuses(monkeypatch):
     return requested, map_requests
 
 
+def _assert_bitmap_and_courtyard(ax, x, y):
+    import numpy as np
+    from mpl_toolkits.mplot3d import proj3d
+
+    def rgb_at(x, y, z):
+        screen = proj3d.proj_transform(x, y, z, ax.get_proj())[:2]
+        col, row = np.floor(ax.transData.transform(screen)).astype(int)
+        return tuple(rgba[rgba.shape[0] - 1 - row, col, :3])
+
+    for elevation, azimuth in [(90, -90), (42, -70)]:
+        ax.view_init(elev=elevation, azim=azimuth)
+        canvas = ax.figure.canvas
+        canvas.draw()
+        rgba = np.asarray(canvas.buffer_rgba())
+        assert rgb_at(x + 135, y + 60, 10) == (0, 0, 255)
+        assert rgb_at(x + 135, y - 60, 10) == (0, 128, 0)
+        assert rgb_at(x + 25, y + 75, 24) == (230, 204, 121)
+        assert rgb_at(x, y + 75, 24) == (0, 0, 255)
+
+
 def test_hospital_demo_shows_plot_and_saves_map(
     hospitals, hospital_campuses, tmp_path, monkeypatch, capsys
 ):
@@ -415,7 +450,7 @@ def test_hospital_demo_shows_plot_and_saves_map(
     from pathlib import Path
 
     import matplotlib.pyplot as plt
-    from matplotlib.colors import to_rgba
+    from matplotlib.image import BboxImage
     from pyproj import Transformer
 
     shown = []
@@ -446,12 +481,8 @@ def test_hospital_demo_shows_plot_and_saves_map(
             assert tuple(y) == (point.y, point.y)
             assert z[0] == 10 and z[1] > 24
             assert marker.get_marker() == "P"
-            (geometry,) = ax.collections
-            assert {tuple(color) for color in geometry.get_facecolors()} == {
-                to_rgba("blue"),
-                to_rgba("green"),
-                to_rgba("#E6CC79"),
-            }
+            assert len(ax.findobj(match=BboxImage)) == 1
+            _assert_bitmap_and_courtyard(ax, point.x, point.y)
             assert any("TopPlusOpen" in text.get_text() for text in ax.texts)
     finally:
         plt.close(figure)

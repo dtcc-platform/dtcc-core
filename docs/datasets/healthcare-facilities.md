@@ -45,7 +45,7 @@ reported modification time when available.
 
 The [hospital demo](../../demos/dataset_hospitals.py) selects
 `facility_type="hospital"` and plots each hospital in its own LOD2 city scene.
-The map uses BKG TopPlusOpen draped over the terrain. The demo also saves a
+The BKG TopPlusOpen bitmap is draped over the terrain. The demo also saves a
 zoomable HTML map of the published locations with `save_map()`.
 
 An empty result reports `outside_source_extent` when the requested bounds are
