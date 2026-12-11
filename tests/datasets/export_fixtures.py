@@ -22,7 +22,9 @@ import rasterio
 from affine import Affine
 
 import dtcc_core.datasets as datasets
+from dtcc_core.builder import building_from_footprint
 from dtcc_core.datasets import attach_dataset_context
+from dtcc_core.datasets._glb import _GLB_POINT_CAP
 from dtcc_core.datasets.printable_city_tiles import _layout, _realization
 from dtcc_core.io._http import Request, Response
 from dtcc_core.model import (
@@ -175,7 +177,11 @@ def _buildings(variant, directory):
         return BuildingCollection()
     if variant != "populated":
         _unknown(variant)
-    return BuildingCollection(buildings=[_building()])
+    building = _building()
+    # A LOD1 solid, the surface geometry a GLB is meshed from.
+    solid = building_from_footprint(_square(X0, Y0), 12.5)
+    building.add_geometry(solid.get_geometry(GeometryType.LOD1), GeometryType.LOD1)
+    return BuildingCollection(buildings=[building])
 
 
 def _city(variant, directory):
@@ -184,7 +190,11 @@ def _city(variant, directory):
     if variant != "populated":
         _unknown(variant)
     city = City()
-    city.add_building(_building())
+    # A terrain mesh under the LOD1 building, the geometry a GLB writes.
+    faces = np.array([[0, 1, 2], [0, 2, 3]])
+    city.add_terrain(Mesh(vertices=_square(X0 - 25.0, Y0 - 25.0, 100.0), faces=faces))
+    [building] = _buildings("populated", directory).buildings
+    city.add_building(building)
     return city
 
 
@@ -264,14 +274,17 @@ def _volume_mesh(variant, directory):
 
 
 def _point_cloud(variant, directory):
+    """Three classified points; point_count_within_cap repeats them past the cap."""
     if variant == "empty":
         return PointCloud()
-    if variant != "populated":
+    if variant not in ("populated", "point_count_within_cap"):
         _unknown(variant)
-    return PointCloud(
-        points=np.array([[X0, Y0, 1.0], [X0 + 1, Y0, 2.0], [X0, Y0 + 1, 3.0]]),
-        classification=np.array([2, 2, 5], dtype=np.uint8),
-    )
+    points = np.array([[X0, Y0, 1.0], [X0 + 1, Y0, 2.0], [X0, Y0 + 1, 3.0]])
+    classification = np.array([2, 2, 5], dtype=np.uint8)
+    if variant == "point_count_within_cap":
+        index = np.resize(np.arange(len(points)), _GLB_POINT_CAP + 1)
+        points, classification = points[index], classification[index]
+    return PointCloud(points=points, classification=classification)
 
 
 def _height_raster(variant, directory):
@@ -369,6 +382,8 @@ def _orthophoto_tiles(variant, directory):
 
 
 SMOKE = dict(bounds=BOUNDS, resolution=4, streamline_count=4, streamline_steps=20)
+# The smoke request in geographic coordinates, which a GLB refuses.
+SMOKE_WGS84 = {**SMOKE, "bounds": (11.98, 57.68, 11.99, 57.69), "crs": "EPSG:4326"}
 
 
 def _smoke(product):
@@ -387,6 +402,8 @@ def _smoke(product):
             return datasets.smoke(product=product, **SMOKE)
         if product != "field" and variant == "crs_resolvable":
             return datasets.smoke(product=product, crs=None, **SMOKE)
+        if product == "streamlines" and variant == "projected_metre_crs":
+            return datasets.smoke(product=product, **SMOKE_WGS84)
         if product == "slice" and variant == "slice_axis":
             return datasets.smoke(product=product, slice_axis="x", **SMOKE)
         if product == "slice" and variant == "translation_only_root_transform":
@@ -404,6 +421,7 @@ def _smoke(product):
 
 # The constraint keys each product's fixture can violate.
 VIOLATIONS = {
+    ("point_cloud", None): {"point_count_within_cap"},
     ("terrain_surface_mesh", "mesh"): {"flat_in_exported_frame"},
     ("city_surface_mesh", None): {"flat_in_exported_frame"},
     ("city_flat_mesh", None): {"flat_in_exported_frame"},
@@ -412,7 +430,7 @@ VIOLATIONS = {
         "translation_only_root_transform",
         "crs_resolvable",
     },
-    ("smoke", "streamlines"): {"crs_resolvable"},
+    ("smoke", "streamlines"): {"crs_resolvable", "projected_metre_crs"},
     ("calibration_grid", None): {"crs_resolvable"},
 }
 

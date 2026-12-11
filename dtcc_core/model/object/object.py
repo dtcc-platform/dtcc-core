@@ -627,6 +627,10 @@ class Object(Model):
         the parts of a cleaned block divide it), and without one, its
         children's are collected. Child types in ``exclude`` are skipped at
         every level. The object is not modified.
+
+        An object without children gives its stored geometry. Otherwise the
+        result is a new geometry built from geometry-only copies, so fields,
+        time series, semantic regions and transforms stay on the sources.
         """
         if exclude is None:
             exclude = []
@@ -647,19 +651,18 @@ class Object(Model):
                 continue
             for child in child_list:
                 child_geom = child.flatten_geometry(geom_type, exclude=exclude)
-                if geom is None and child_geom is not None:
-                    geom = child_geom.copy(geometry_only=True)
-                elif child_geom is not None:
-                    # Surfaces have no merge; several are a MultiSurface.
-                    if isinstance(geom, Surface):
-                        geom = MultiSurface(surfaces=[geom])
-                    if isinstance(geom, MultiSurface) and isinstance(
-                        child_geom, Surface
-                    ):
-                        child_geom = MultiSurface(
-                            surfaces=[child_geom.copy(geometry_only=True)]
-                        )
-                    geom.merge(child_geom)
+                if child_geom is None:
+                    continue
+                child_geom = child_geom.copy(geometry_only=True)
+                if geom is None:
+                    geom = child_geom
+                    continue
+                # Surfaces have no merge; several are a MultiSurface.
+                if isinstance(geom, Surface):
+                    geom = MultiSurface(surfaces=[geom])
+                if isinstance(geom, MultiSurface) and isinstance(child_geom, Surface):
+                    child_geom = MultiSurface(surfaces=[child_geom])
+                geom.merge(child_geom)
         return geom
 
     def calculate_bounds(self, lod=None):

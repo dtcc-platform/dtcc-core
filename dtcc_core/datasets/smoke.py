@@ -318,7 +318,12 @@ class SmokeDataset(DatasetDescriptor):
                 {
                     "formats": ["geojson", "png", "tif"],
                     "reason": "3D-only product: no map-placed or RFC 7946 web form",
-                }
+                },
+                {
+                    "formats": ["glb"],
+                    "reason": "the browser form of a volume is a regular grid, "
+                    "which Core does not write yet",
+                },
             ],
         },
         {
@@ -353,11 +358,20 @@ class SmokeDataset(DatasetDescriptor):
         {
             "product": "streamlines",
             "canonical": True,
-            "web_formats": ["geojson"],
+            "web_formats": ["geojson", "glb"],
             "constraints": {
                 "geojson": {"arguments": {}, "preconditions": ["crs_resolvable"]},
+                "glb": {
+                    "arguments": {},
+                    "preconditions": ["crs_resolvable", "projected_metre_crs"],
+                },
             },
-            "options": {},
+            "options": {
+                "field": {"formats": ["glb"], "default": "speed"},
+                "colormap": {"formats": ["glb"], "default": "viridis"},
+                "value_range": {"formats": ["glb"], "default": "valid min/max"},
+                "unit": {"formats": ["glb"], "default": "Field unit"},
+            },
             "exclusions": [],
         },
     ]
