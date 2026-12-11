@@ -296,6 +296,7 @@ class HydrologyDataset(DatasetDescriptor):
     """
 
     name = "hydrology"
+    crs_describes_bounds = True
     title = "Hydrology Observations"
     description = (
         "Hydrological observations from SMHI HydroObs (latest-day snapshot) "

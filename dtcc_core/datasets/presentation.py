@@ -678,11 +678,10 @@ def _requested_domain_label(context) -> str:
     bounds = getattr(context.request, "bounds", None)
     if not bounds or len(bounds) < 4:
         return "Request bounds not specified"
-    xmin, ymin, xmax, ymax = (float(value) for value in bounds[:4])
-    if (
-        context.request.dataset_name == "printable_city_tiles"
-        and context.request.parameters.get("crs") == "EPSG:4326"
-    ):
+    # Six values are [xmin, ymin, zmin, xmax, ymax, zmax].
+    corners = (*bounds[:2], *bounds[3:5]) if len(bounds) >= 6 else bounds[:4]
+    xmin, ymin, xmax, ymax = (float(value) for value in corners)
+    if _request_bounds_are_wgs84(context.request):
         from pyproj import Geod
 
         geod = Geod(ellps="WGS84")
@@ -693,6 +692,31 @@ def _requested_domain_label(context) -> str:
         width = max(xmax - xmin, 0.0)
         height = max(ymax - ymin, 0.0)
     return f"{_format_distance(width)} x {_format_distance(height)}"
+
+
+def _request_bounds_are_wgs84(request) -> bool:
+    """Return whether the request bounds are WGS84 longitude/latitude.
+
+    Only a registered dataset that declares ``crs_describes_bounds`` gives
+    its bounds in the ``crs`` parameter; elsewhere ``crs`` names the output
+    CRS and the bounds stay in the dataset's working CRS.
+    """
+    from ..reproject.bounds import is_wgs84_crs
+    from .registry import get_dataset
+
+    try:
+        descriptor = get_dataset(request.dataset_name)
+    except KeyError:
+        return False
+    if not getattr(descriptor, "crs_describes_bounds", False):
+        return False
+    crs = request.parameters.get("crs")
+    if not isinstance(crs, str):
+        return False
+    try:
+        return is_wgs84_crs(crs)
+    except ValueError:
+        return False
 
 
 def _format_distance(value: float) -> str:
