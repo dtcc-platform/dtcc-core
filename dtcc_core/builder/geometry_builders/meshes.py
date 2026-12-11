@@ -1,6 +1,7 @@
 import json
 from collections import defaultdict
 from collections.abc import Sequence
+from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -4633,6 +4634,17 @@ def _combine_isolated_shells(terrain_mesh, shells, *, merge_meshes, region_count
     return parts[0] if merge_meshes else parts
 
 
+def _in_city_frame(result, city: City):
+    """Give each mesh in ``result`` a copy of the city's transform.
+
+    The builders write vertices in the city's own coordinates, so the meshes
+    share its SRS and affine transform. ``result`` is one mesh or a list.
+    """
+    for mesh in result if isinstance(result, list) else [result]:
+        mesh.transform = deepcopy(city.transform)
+    return result
+
+
 def build_city_surface_mesh(
     city: City,
     lod: str | GeometryType = "lod1",
@@ -4798,7 +4810,7 @@ def build_city_surface_mesh(
             build_roofs = build_isolated_roofs
         else:
             build_roofs = build_catalogue_surface
-        return build_roofs(
+        surface = build_roofs(
             city,
             lod=lod,
             min_building_detail=min_building_detail,
@@ -4823,6 +4835,7 @@ def build_city_surface_mesh(
                 else {}
             ),
         )
+        return _in_city_frame(surface, city)
     if isolated:
         mesh = _isolated_surface_mesh(
             city,
@@ -4844,7 +4857,7 @@ def build_city_surface_mesh(
 
             for m in [mesh] if merge_meshes else mesh:
                 report_quality(triangle_mesh_quality(m.vertices, m.faces), log_fn=info)
-        return mesh
+        return _in_city_frame(mesh, city)
     attempt = _start_stage_audit_attempt(
         stage_audit,
         label=None,
@@ -5008,7 +5021,7 @@ def build_city_surface_mesh(
             else:
                 for mesh in result_mesh:
                     mesh.stage_audit = stage_audit
-        return result_mesh
+        return _in_city_frame(result_mesh, city)
     except Exception as exc:
         _mark_stage_audit_failure(attempt, exc)
         raise
@@ -5226,7 +5239,7 @@ def build_city_flat_mesh(
         _mark_stage_audit_success(stage_audit, attempt)
         if stage_audit is not None:
             flat_mesh.stage_audit = stage_audit
-        return flat_mesh
+        return _in_city_frame(flat_mesh, city)
     except Exception as exc:
         _mark_stage_audit_failure(attempt, exc)
         raise
@@ -5807,7 +5820,7 @@ def build_city_volume_mesh(
         _mark_stage_audit_success(stage_audit, attempt)
         if stage_audit is not None:
             volume_mesh.stage_audit = stage_audit
-        return volume_mesh
+        return _in_city_frame(volume_mesh, city)
     except Exception as exc:
         _mark_stage_audit_failure(attempt, exc)
         raise
