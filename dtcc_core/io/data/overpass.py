@@ -15,6 +15,7 @@ from shapely.geometry import LineString, Polygon, box
 from shapely.ops import polygonize, unary_union
 from urllib3.util.retry import Retry
 
+from ...common.osm import implies_oneway
 from ...reproject.bounds import bounds_to_wgs84
 
 # ``warning`` is re-exported for tests that assert nothing warns here.
@@ -450,7 +451,9 @@ def _is_oneway(tags):
     oneway = tags.get("oneway")
     if _parse_bool_tag(oneway) or _is_reverse_oneway(oneway):
         return True
-    return tags.get("junction") == "roundabout"
+    if str(oneway).strip().lower() in {"no", "false", "0"}:
+        return False
+    return implies_oneway(tags.get("highway"), tags.get("junction"))
 
 
 def _parse_maxspeed_kmh(value):

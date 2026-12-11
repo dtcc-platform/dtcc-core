@@ -34,6 +34,7 @@ WORKFLOW_DEMOS = (
     "build_terrain_surface_mesh.py",
     "build_terrain_with_footprints.py",
     "building_from_footprint.py",
+    "car_travel_time.py",
     "clean_building_footprints.py",
     "create_cityjson.py",
     "repair_boundary_corners.py",

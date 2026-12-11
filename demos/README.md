@@ -89,6 +89,7 @@ the source solid, roof-coloured footprints, and rebuilt LOD1 parts.
 | [build_lod1_buildings.py](build_lod1_buildings.py) | Clean three neighbours, build LOD1 geometry and mesh the block's exterior shell | synthetic, offline |
 | [building_from_footprint.py](building_from_footprint.py) | Construct a courtyard building with explicit height and ground, triangulate LOD1 and save a native model | synthetic, offline |
 | [footprints_from_lod1.py](footprints_from_lod1.py) | Decompose a closed podium/tower, clean derived footprints, rebuild the parts and save the reported City | synthetic, offline |
+| [car_travel_time.py](car_travel_time.py) | Map the fastest routes and estimated minutes from each start in Gothenburg | OpenStreetMap Overpass or local cache |
 | [build_city_surface_mesh.py](build_city_surface_mesh.py) | Estimate heights → clean footprints → mesh terrain and buildings | DTCC service |
 | [build_terrain_with_footprints.py](build_terrain_with_footprints.py) | Terrain-only mesh conforming to cleaned footprint subdomains | DTCC service |
 | [build_terrain_raster.py](build_terrain_raster.py) | Ground points → terrain raster | DTCC service |
@@ -100,6 +101,14 @@ the source solid, roof-coloured footprints, and rebuilt LOD1 parts.
 | [view_pointcloud.py](view_pointcloud.py) | Inspect raw LiDAR points | DTCC service |
 
 ## Suggested tour and limitations
+
+`car_travel_time.py` downloads a 2.2 × 2.4 km OpenStreetMap road extract
+around Chalmers Johanneberg. It needs network access when the extract is
+uncached and uses a Matplotlib window for the map. Edit `starts` and
+`destinations` in EPSG:3006 metres. Each coloured line follows the fastest
+route from its matching start marker. The labels show the selected destination
+and estimated minutes. The estimates use static edge speeds and may change with
+the road data. See the [car travel time guide](../docs/road-network-travel-time.md).
 
 Start with `dataset_building_footprints.py`, `clean_building_footprints.py` and
 the offline `build_lod1_buildings.py`. Then try `dataset_city.py`,
