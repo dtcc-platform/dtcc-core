@@ -1319,6 +1319,40 @@ def test_glb_markers_keep_one_node_unless_the_dataset_declares_ground(tmp_path):
     assert node.mesh == 0 and not node.children
 
 
+@pytest.mark.parametrize("markers", [None, ["a", "b"]], ids=["none", "strings"])
+@pytest.mark.parametrize(
+    "make",
+    [_mesh, lambda: _city_mesh(VERTICES, FACES)],
+    ids=["terrain-mesh", "city-mesh"],
+)
+def test_glb_refuses_markers_that_are_not_numbers_as_canonical_export_does(
+    tmp_path, make, markers
+):
+    mesh = make()
+    mesh.markers = markers
+
+    with pytest.raises(ValueError, match="Mesh.markers must be a supported real"):
+        _export(mesh, tmp_path / "pkg")
+    assert not (tmp_path / "pkg").exists()
+
+
+@pytest.mark.parametrize("dataset", ["city_surface_mesh", "city_flat_mesh"])
+def test_glb_split_package_reloads_and_reexports_the_same_glb(tmp_path, dataset):
+    mesh = _attach(_mesh(SPLIT_VERTICES, SPLIT_FACES), getattr(datasets, dataset))
+    mesh.markers = SPLIT_MARKERS.copy()
+    first_package, first = _export(mesh, tmp_path / "first")
+
+    restored = load_model_package(tmp_path / "first")
+    second_package, second = _export(restored, tmp_path / "second")
+
+    assert restored.dataset_context.identity.name == dataset
+    assert np.array_equal(restored.markers, SPLIT_MARKERS)
+    for package, artifact in ((first_package, first), (second_package, second)):
+        assert list(_read_parts(package, artifact)[2]) == ["terrain", "buildings"]
+    assert second.placement == first.placement
+    assert second.sha256 == first.sha256
+
+
 def test_only_the_city_meshes_declare_ground_markers():
     declared = {
         name
@@ -1492,17 +1526,50 @@ def test_glb_buildings_are_written_without_their_time_series(tmp_path, make, tag
     assert np.array_equal(mesh.vertices, expected.vertices)
     assert np.array_equal(mesh.faces, expected.faces)
     _export(_collection(tagged), tmp_path / "pkg")
+    # The series stay in the canonical model.
+    [restored] = load_model_package(tmp_path / "pkg").buildings
+    assert _series_of(restored) == _series_of(tagged) != []
 
 
+def _series_of(building):
+    """Where each time series on the LOD1 of ``building`` and its parts sits."""
+    found = []
+    for index, node in enumerate((building, *building.children.get(BuildingPart, []))):
+        lod1 = node.get_geometry(GeometryType.LOD1)
+        if lod1 is None:
+            continue
+        for where, owner in (("collection", lod1), *enumerate(lod1.surfaces)):
+            found += [
+                (index, where, item.name, np.asarray(item.values).tolist())
+                for item in owner.time_series
+            ]
+    return found
+
+
+@pytest.mark.parametrize(
+    "make",
+    [_collection, lambda *buildings: _city(*buildings)],
+    ids=["collection", "city"],
+)
+@pytest.mark.parametrize(
+    "empty",
+    [
+        (GeometryType.LOD2,),
+        (GeometryType.LOD3,),
+        (GeometryType.LOD3, GeometryType.LOD2),
+    ],
+    ids=["lod2", "lod3", "lod3-and-lod2"],
+)
 @pytest.mark.parametrize("neighbour", [False, True], ids=["alone", "with-neighbour"])
-def test_glb_building_falls_back_past_an_empty_lod(tmp_path, neighbour):
-    # An empty LOD2 meshes to nothing, so the building is meshed from LOD1.
+def test_glb_building_falls_back_past_an_empty_lod(tmp_path, make, empty, neighbour):
+    # An empty LoD meshes to nothing, so the building is meshed from LOD1.
     building = _building("a")
-    building.add_geometry(MultiSurface(), GeometryType.LOD2)
+    for lod in empty:
+        building.add_geometry(MultiSurface(), lod)
     neighbours = [_building("b", x=319900.0)] if neighbour else []
     expected, _, _, _ = glb_module._glb_building_parts([_building("a")])
 
-    package, _ = _export(_collection(building, *neighbours), tmp_path / "pkg")
+    package, _ = _export(make(building, *neighbours), tmp_path / "pkg")
     mesh, parts, _, _ = glb_module._glb_building_parts([building])
 
     assert [part[0] for part in parts] == ["a"]

@@ -159,13 +159,11 @@ def _glb_ground_parts(obj, mesh):
     except (AttributeError, KeyError):
         return None
     markers = np.asarray(mesh.markers)
+    # Markers that are not numbers are left to canonical validation to refuse.
+    if not declared or markers.dtype.kind not in "iuf":
+        return None
     ground = markers < 0
-    if (
-        not declared
-        or len(markers) != len(mesh.faces)
-        or ground.all()
-        or not ground.any()
-    ):
+    if len(markers) != len(mesh.faces) or ground.all() or not ground.any():
         return None
     return [
         ("terrain", np.flatnonzero(ground), {}),
