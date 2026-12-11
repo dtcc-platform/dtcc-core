@@ -7,7 +7,7 @@ import pytest
 
 import dtcc_core as dtcc
 from dtcc_core.datasets.dataset import DatasetUpstreamError
-from dtcc_core.io._http import Request, Response
+from dtcc_core.io._http import HttpTransportError, Request, Response
 from dtcc_core.io.data import healthcare_facilities as source
 from tests.datasets.export_fixtures import vgr_http_client
 
@@ -181,3 +181,192 @@ def test_facility_exports_require_string_identifiers(key, monkeypatch, no_networ
         exchange.dumps(result)
     with pytest.raises(ValueError, match=f"requires a string '{key}'"):
         result.to_geojson()
+
+
+HOSPITAL_URL = "https://vgregion.entryscape.net/store/7/resource/39"
+HOSPITAL_DATE = "2024-06-28T08:45:37+00:00"
+HOSPITAL_BOUNDS = (320367.830, 6460000, 350000, 6480000)
+HOSPITAL_CSV = (
+    "id,namn,hsaid,xkoord,ykoord\r\n"
+    "012,Norra Älvsborgs Länssjukhus (NÄL),SE123-ABC,6467314.83,339862.852\r\n"
+    ",Uddevalla sjukhus,,6472467.873,320367.830\r\n"
+    "3,Utanför sjukhus,,6500000,355000\r\n"
+).encode("utf-8-sig")
+
+
+@contextmanager
+def _hospital_http_client(*, body=HOSPITAL_CSV, status=None, **_):
+    class Client:
+        def request(self, url, *, headers):
+            assert url == HOSPITAL_URL
+            assert headers == {"Accept": "text/csv"}
+            request = Request("GET", url)
+            if status is not None:
+                raise HttpTransportError(request, "http_status", status=status)
+            return Response(
+                200,
+                url,
+                {"last-modified": "Fri, 28 Jun 2024 08:45:37 GMT"},
+                body,
+                request,
+            )
+
+    yield Client()
+
+
+@pytest.fixture
+def hospitals(monkeypatch, no_network):
+    monkeypatch.setattr(source, "http_client", _hospital_http_client)
+    return dtcc.datasets.healthcare_facilities(
+        bounds=HOSPITAL_BOUNDS, source="vgr", facility_type="hospital", strict_live=True
+    )
+
+
+def test_hospital_selection_and_metadata(hospitals):
+    nal, uddevalla = hospitals.facilities()
+    point = nal.get_geometry(id="location")
+    assert (point.x, point.y) == pytest.approx((339862.852, 6467314.83))
+    assert nal.attributes["facility_type"] == "hospital"
+    assert nal.attributes["source_id"] == "012"
+    assert nal.attributes["hsa_id"] is None
+    assert uddevalla.get_geometry(id="location").x == HOSPITAL_BOUNDS[0]
+    assert uddevalla.attributes["source_id"] is None
+    assert uddevalla.attributes["hsa_id"] is None
+    assert hospitals.attributes["source_name"] == "Sjukhus"
+    assert hospitals.attributes["distribution_url"] == HOSPITAL_URL
+    assert hospitals.attributes["source_modified_at"] == HOSPITAL_DATE
+    context = hospitals.dataset_context
+    assert context.metadata.source[0]["name"] == "Sjukhus"
+    assert context.provenance.sources[0]["distribution_url"] == HOSPITAL_URL
+    assert "published hospital locations" in context.metadata.geographic_coverage
+    assert context.metadata.license == "CC0-1.0"
+    assert context.metadata.collection_period == {"source_modified_at": HOSPITAL_DATE}
+
+
+@pytest.mark.parametrize(
+    ("bounds", "status"),
+    [
+        ((330000, 6468000, 331000, 6469000), "no_matches"),
+        ((670000, 6570000, 680000, 6590000), "outside_source_extent"),
+    ],
+)
+def test_empty_hospital_selection(bounds, status, monkeypatch, no_network):
+    monkeypatch.setattr(source, "http_client", _hospital_http_client)
+    result = dtcc.datasets.healthcare_facilities(
+        bounds=bounds, facility_type="hospital", strict_live=True
+    )
+    assert result.facilities() == []
+    assert result.attributes["status"] == status
+    assert result.attributes["distribution_url"] == HOSPITAL_URL
+
+
+@pytest.mark.parametrize(
+    ("body", "http_status", "failure_class", "message"),
+    [
+        (
+            b"namn,xkoord,ykoord\nSjukhuset,339862,6467314\n",
+            None,
+            "invalid_response",
+            "outside the plausible",
+        ),
+        (
+            b"namn,xkoord,ykoord\nSjukhuset,6467314,nan\n",
+            None,
+            "invalid_response",
+            "outside the plausible",
+        ),
+        (b"", 503, "http_5xx", "HTTP 503"),
+    ],
+)
+def test_hospital_errors_identify_distribution(
+    body, http_status, failure_class, message, monkeypatch, no_network
+):
+    monkeypatch.setattr(
+        source,
+        "http_client",
+        lambda **kw: _hospital_http_client(body=body, status=http_status, **kw),
+    )
+    dataset = dtcc.datasets.healthcare_facilities
+    args = {"bounds": HOSPITAL_BOUNDS, "facility_type": "hospital"}
+    with pytest.raises(DatasetUpstreamError, match=message) as exc:
+        dataset(**args, strict_live=True)
+    assert exc.value.target == HOSPITAL_URL
+    assert exc.value.failure_class == failure_class
+    assert exc.value.status_code == http_status
+    assert "Sjukhus" in str(exc.value) and "CC0-1.0" in str(exc.value)
+
+    result = dataset(**args)
+    assert result.attributes["status"] == "upstream_error"
+    assert result.dataset_context.health["upstream_errors"][0]["target"] == HOSPITAL_URL
+    if http_status is None:
+        assert HOSPITAL_DATE in str(exc.value)
+        assert result.attributes["source_modified_at"] == HOSPITAL_DATE
+
+
+def test_hospital_exports(hospitals, tmp_path):
+    dataset = dtcc.datasets.healthcare_facilities
+    result = dataset.export(
+        tmp_path / "hospitals.geojson", facility_type="hospital", bounds=HOSPITAL_BOUNDS
+    )
+    payload = json.loads(result.path.read_bytes())
+    first, second = payload["features"]
+    assert first["geometry"]["coordinates"] == pytest.approx((12.26612167, 58.31753090))
+    assert second["geometry"]["coordinates"] == pytest.approx(
+        (11.92980997, 58.35620873)
+    )
+    assert "crs" not in payload
+    for metadata in (payload["metadata"], result.manifest):
+        assert metadata["source_name"] == "Sjukhus"
+        assert metadata["distribution_url"] == HOSPITAL_URL
+        assert metadata["license"] == "CC0-1.0"
+        assert metadata["source_modified_at"] == HOSPITAL_DATE
+
+    package = hospitals.export(
+        tmp_path / "hospitals.dtccpkg", canonical=True, format="geojson"
+    )
+    restored = dtcc.datasets.load_model_package(package.path)
+    assert isinstance(restored, dtcc.model.HealthcareFacilityCollection)
+    assert restored.dataset_context == hospitals.dataset_context
+    assert restored.to_geojson(crs="EPSG:4326") == payload
+
+
+def _map_features(html):
+    collection, _ = json.JSONDecoder().raw_decode(html.rpartition("_add(")[2])
+    return collection["features"]
+
+
+def test_hospital_demo_saves_map(hospitals, tmp_path, monkeypatch, capsys):
+    import runpy
+    from pathlib import Path
+
+    monkeypatch.chdir(tmp_path)
+    demo = Path(__file__).resolve().parents[2] / "demos" / "dataset_hospitals.py"
+    runpy.run_path(str(demo), run_name="__main__")
+    path = tmp_path / "output" / "hospitals.html"
+    html = path.read_text(encoding="utf-8")
+    assert "output/hospitals.html" in capsys.readouterr().out.replace("\\", "/")
+    assert "fitBounds" in html and "bindPopup" in html
+    nal, uddevalla = _map_features(html)
+    assert nal["properties"]["name"] == "Norra Älvsborgs Länssjukhus (NÄL)"
+    assert uddevalla["properties"]["name"] == "Uddevalla sjukhus"
+    assert "VGR · Sjukhus · 2024-06-28" in html
+
+    hospitals.facilities()[0].attributes["name"] = "</script><b>Hospital</b>"
+    hospitals.attributes["source_name"] = "{{ 7 * 7 }}"
+    hospitals.save_map(path)
+    html = path.read_text(encoding="utf-8")
+    assert _map_features(html)[0]["properties"]["name"] == (
+        "&lt;/script&gt;&lt;b&gt;Hospital&lt;/b&gt;"
+    )
+    assert "VGR · {{ 7 * 7 }} · 2024-06-28" in html
+
+
+def test_default_distribution_preserves_http_decoding_error(monkeypatch, no_network):
+    monkeypatch.setattr(
+        source, "http_client", lambda **kwargs: vgr_http_client(body=b"\xff")
+    )
+    with pytest.raises(DatasetUpstreamError) as exc:
+        dtcc.datasets.healthcare_facilities(bounds=BOUNDS, strict_live=True)
+    assert exc.value.failure_class == "decoding"
+    assert exc.value.status_code == 200
+    assert "Vårdcentraler i Vårdval vårdcentral" in str(exc.value)

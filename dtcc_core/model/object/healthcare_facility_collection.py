@@ -99,6 +99,51 @@ class HealthcareFacilityCollection(Object):
             features, source_crs=source_crs, crs=crs, metadata=model.attributes
         )
 
+    def save_map(self, path):
+        """Write a zoomable HTML map of the facility locations and return its path."""
+        from html import escape
+        from pathlib import Path
+
+        import folium
+
+        features = self.to_geojson(crs="EPSG:4326")["features"]
+        if not features:
+            raise ValueError("No healthcare facilities to map.")
+        for feature in features:
+            properties = feature["properties"]
+            feature["properties"] = {"name": escape(properties["name"])}
+
+        view = folium.Map()
+        layer = folium.GeoJson(
+            {"type": "FeatureCollection", "features": features},
+            marker=folium.Marker(),
+            popup=folium.GeoJsonPopup(fields=["name"], labels=False),
+        ).add_to(view)
+        view.fit_bounds(layer.get_bounds(), padding=(32, 32), max_zoom=15)
+
+        source = self.attributes.get("source_name")
+        if source:
+            date = self.attributes.get("source_modified_at")
+            detail = f" · {escape(date.split('T', 1)[0])}" if date else ""
+            publisher = self.attributes.get("source", "").upper()
+            label = (
+                f"{escape(publisher)} · {escape(source)}"
+                if publisher
+                else escape(source)
+            )
+            credit = folium.Element(
+                '<aside style="position:fixed;top:12px;right:12px;z-index:1000;'
+                'background:white;color:#222;padding:8px 12px;border-radius:4px">'
+                "{{ this.label }}</aside>"
+            )
+            credit.label = label + detail
+            view.get_root().html.add_child(credit)
+
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        view.save(path)
+        return path
+
     def plot(self, ax=None, *, theme: str = "dark", show: bool = True):
         """Draw the facility positions on a map in the collection's native CRS."""
         from ...plotting.style import (
