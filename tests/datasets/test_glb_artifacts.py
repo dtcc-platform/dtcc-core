@@ -35,6 +35,7 @@ from dtcc_core.model import (
     Surface,
     TimeSeries,
     VolumeMesh,
+    exchange,
 )
 from dtcc_core.model.geometry.transform import Transform
 
@@ -1838,14 +1839,215 @@ def test_glb_point_cloud_placement(tmp_path):
     assert _restored(root, arrays) == pytest.approx(VERTICES, abs=1e-3)
 
 
-def test_glb_point_cap_is_inclusive(tmp_path, monkeypatch):
-    assert glb_module._GLB_POINT_CAP == 2_000_000
-    monkeypatch.setattr(glb_module, "_GLB_POINT_CAP", len(VERTICES))
+# Point clouds over the cap
 
-    _export(_cloud(), tmp_path / "at")
-    with pytest.raises(ValueError, match="at most 4 points; this PointCloud has 5"):
-        _export(_cloud(np.vstack([VERTICES, VERTICES[:1]])), tmp_path / "above")
-    assert not (tmp_path / "above").exists()
+SAMPLED = " points left out of the GLB to meet its point cap"
+# The linear colours of CLASSES, in order.
+CLASS_COLOURS = [_linear_hex(c) for c in ("#a0522d", "#e6cc79", "#1e88e5", "#00bcd4")]
+
+
+def _rows(n):
+    """``n`` points on the site, told apart by x, with CLASSES in turn and
+    intensities 0, 100, 200 and so on."""
+    index = np.arange(n)
+    points = VERTICES[0] + np.column_stack([index, index % 5, index % 7])
+    return points, np.resize(CLASSES, n), (100 * index).astype(np.uint16)
+
+
+def _drawn(n, cap):
+    """The rows a GLB keeps of ``n`` points at ``cap``: one per stratum, seed 0."""
+    rng = np.random.default_rng(0)
+    edges = np.arange(cap + 1) * n // cap
+    return rng.integers(edges[:-1], edges[1:])
+
+
+def test_glb_point_cloud_over_the_cap_is_sampled(tmp_path, monkeypatch):
+    monkeypatch.setattr(glb_module, "_GLB_POINT_CAP", 4)
+    points, classes, intensity = _rows(32)
+    cloud = _cloud(points, classification=classes, intensity=intensity)
+
+    package, artifact = _export(cloud, tmp_path / "pkg")
+
+    rows = _drawn(32, 4)
+    assert rows.tolist() != [0, 1, 2, 3]
+    gltf, primitive, arrays = _read_glb(package, artifact)
+    assert primitive.mode == pygltflib.POINTS
+    assert _restored(gltf.nodes[0], arrays) == pytest.approx(points[rows], abs=1e-3)
+    assert arrays["_CLASSIFICATION"][:, 0].tolist() == classes[rows].tolist()
+    assert arrays["_INTENSITY"][:, 0].tolist() == intensity[rows].tolist()
+    assert arrays["COLOR_0"].tolist() == [CLASS_COLOURS[row % 4] for row in rows]
+    assert package.manifest.warnings == [f"28 of 32{SAMPLED}"]
+
+
+def test_glb_point_sample_without_classification_has_no_colours(tmp_path, monkeypatch):
+    monkeypatch.setattr(glb_module, "_GLB_POINT_CAP", 4)
+    points, _, intensity = _rows(32)
+
+    package, artifact = _export(_cloud(points, intensity=intensity), tmp_path / "pkg")
+
+    _, _, arrays = _read_glb(package, artifact)
+    assert set(arrays) == {"POSITION", "_INTENSITY"}
+    assert arrays["_INTENSITY"][:, 0].tolist() == intensity[_drawn(32, 4)].tolist()
+
+
+def test_glb_point_sample_is_placed_with_its_root_transform_applied(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(glb_module, "_GLB_POINT_CAP", 4)
+    points, classes, _ = _rows(32)
+    cloud = _cloud(points, classification=classes)
+    cloud.transform.affine[:] = _about_centre(QUARTER_TURN)
+
+    package, artifact = _export(cloud, tmp_path / "pkg")
+
+    drawn = points[_drawn(32, 4)] @ QUARTER_TURN.T + (CENTRE - QUARTER_TURN @ CENTRE)
+    low, high = drawn.min(axis=0), drawn.max(axis=0)
+    placement = artifact.placement
+    assert placement.bounds == pytest.approx([*low, *high], abs=1e-6)
+    assert placement.origin == pytest.approx((low + high) / 2, abs=1e-6)
+    expected = TO_WGS84.transform_bounds(low[0], low[1], high[0], high[1])
+    assert placement.bounds_wgs84 == pytest.approx(expected, abs=1e-9)
+    gltf, _, arrays = _read_glb(package, artifact)
+    root = gltf.nodes[0]
+    x, y, z = placement.origin
+    assert root.translation == [x, z, -y]
+    assert _restored(root, arrays) == pytest.approx(drawn, abs=1e-3)
+
+
+def test_glb_point_sample_is_placed_by_the_rows_drawn(tmp_path, monkeypatch):
+    monkeypatch.setattr(glb_module, "_GLB_POINT_CAP", 4)
+    # An octahedron: each point is alone at one end of one axis, so any
+    # sample of four leaves out an end.
+    points = CENTRE + 10.0 * np.vstack([np.eye(3), -np.eye(3)])
+
+    _, artifact = _export(_cloud(points), tmp_path / "pkg")
+
+    drawn = points[_drawn(6, 4)]
+    bounds = [*drawn.min(axis=0).tolist(), *drawn.max(axis=0).tolist()]
+    assert bounds != [*points.min(axis=0).tolist(), *points.max(axis=0).tolist()]
+    assert artifact.placement.bounds == bounds
+
+
+def test_glb_point_sample_leaves_the_model_whole(tmp_path, monkeypatch):
+    monkeypatch.setattr(glb_module, "_GLB_POINT_CAP", 4)
+    points, classes, intensity = _rows(32)
+    ones = np.ones(32, dtype=np.uint8)
+    cloud = _cloud(
+        points,
+        classification=classes,
+        intensity=intensity,
+        return_number=ones,
+        num_returns=ones,
+    )
+    cloud.transform.affine[:3, 3] = [1.0, 2.0, 3.0]
+    cloud.fields.append(
+        Field(name="height", unit="m", values=points[:, 2], association="vertex")
+    )
+    cloud.time_series.append(
+        TimeSeries(
+            "temp",
+            times=["2026-01-01", "2026-01-02"],
+            values=np.arange(64.0).reshape(2, 32),
+            association="vertex",
+        )
+    )
+    canonical = exchange.dumps(cloud)
+    context = cloud.dataset_context.model_dump()
+
+    _export(cloud, tmp_path / "pkg")
+
+    assert exchange.dumps(cloud) == canonical
+    assert cloud.dataset_context.model_dump() == context
+    assert exchange.dumps(load_model_package(tmp_path / "pkg")) == canonical
+
+
+def test_glb_point_sample_count_follows_the_cap(tmp_path, monkeypatch):
+    monkeypatch.setattr(glb_module, "_GLB_POINT_CAP", 4)
+    points, classes, _ = _rows(6)
+    first_package, first = _export(
+        _cloud(points, classification=classes), tmp_path / "first"
+    )
+    restored = load_model_package(tmp_path / "first")
+
+    same_package, same = _export(restored, tmp_path / "same")
+    monkeypatch.setattr(glb_module, "_GLB_POINT_CAP", 5)
+    five_package, _ = _export(restored, tmp_path / "five")
+    monkeypatch.setattr(glb_module, "_GLB_POINT_CAP", 6)
+    six_package, six = _export(restored, tmp_path / "six")
+
+    assert len(restored.points) == 6
+    assert first_package.manifest.warnings == [f"2 of 6{SAMPLED}"]
+    assert same_package.manifest.warnings == first_package.manifest.warnings
+    assert same.sha256 == first.sha256
+    assert five_package.manifest.warnings == [f"1 of 6{SAMPLED}"]
+    assert six_package.manifest.warnings == []
+    gltf, primitive, _ = _read_glb(six_package, six)
+    assert gltf.accessors[primitive.attributes.POSITION].count == 6
+
+
+def _nan_at(row):
+    points, _, _ = _rows(6)
+    points[row, 2] = np.nan
+    return _cloud(points)
+
+
+def _misaligned():
+    points, classes, _ = _rows(6)
+    return _cloud(points, classification=classes[:5])
+
+
+# Each is refused as canonical validation refuses it, whether or not the
+# defect is in a row the draw keeps.
+@pytest.mark.parametrize(
+    "make, message",
+    [
+        (
+            lambda: _nan_at(np.setdiff1d(np.arange(6), _drawn(6, 4))[0]),
+            "PointCloud.points must contain finite real coordinates",
+        ),
+        (
+            lambda: _nan_at(_drawn(6, 4)[1]),
+            "PointCloud.points must contain finite real coordinates",
+        ),
+        (
+            lambda: _cloud(_rows(6)[0][:, :2].copy()),
+            "PointCloud.points must have shape (N, 3)",
+        ),
+        (
+            lambda: _cloud(_rows(6)[0].tolist()),
+            "PointCloud.points must be a supported real numeric NumPy array",
+        ),
+        (
+            _misaligned,
+            "PointCloud.classification must be nonnegative integers aligned to points",
+        ),
+        (
+            lambda: _cloud(_rows(6)[0], classification=CLASSES.tolist() + [2, 6]),
+            "PointCloud.classification must be a supported real numeric NumPy array",
+        ),
+    ],
+    ids=[
+        "nan-left-out",
+        "nan-drawn",
+        "two-columns",
+        "points-list",
+        "misaligned-classes",
+        "classes-list",
+    ],
+)
+def test_glb_point_cloud_over_the_cap_is_validated_before_sampling(
+    tmp_path, monkeypatch, make, message
+):
+    monkeypatch.setattr(glb_module, "_GLB_POINT_CAP", 4)
+    model = make()
+
+    with pytest.raises(ValueError, match=re.escape(message)):
+        model.export(tmp_path / "pkg", canonical=True, format="glb")
+    assert not any(tmp_path.iterdir())
+
+
+def test_glb_point_cap_defaults_to_five_million():
+    assert glb_module._GLB_POINT_CAP == 5_000_000
 
 
 # Streamlines
@@ -2128,11 +2330,19 @@ def test_glb_streamlines_take_the_crs_their_geojson_resolves(tmp_path):
             "geojson",
         ),
         (lambda: _speed_lines(), f"1 of 3{SHORT_LINES}", "glb"),
+        (lambda: _cloud(_rows(6)[0]), f"2 of 6{SAMPLED}", "dtcc"),
     ],
-    ids=["buildings-geojson", "streamlines-glb"],
+    ids=["buildings-geojson", "streamlines-glb", "points-dtcc"],
 )
-def test_glb_count_is_left_out_of_later_exports(tmp_path, make, count, fmt):
-    upstream = [f"upstream: 2{UNMESHED}", f"upstream: 2{SHORT_LINES}"]
+def test_glb_count_is_left_out_of_later_exports(
+    tmp_path, monkeypatch, make, count, fmt
+):
+    monkeypatch.setattr(glb_module, "_GLB_POINT_CAP", 4)
+    upstream = [
+        f"upstream: 2{UNMESHED}",
+        f"upstream: 2{SHORT_LINES}",
+        f"upstream: 2{SAMPLED}",
+    ]
     model = make()
     model.dataset_context.warnings = list(upstream)
     _export(model, tmp_path / "glb")

@@ -34,7 +34,6 @@ VIOLATION_MESSAGES = {
     "translation_only_root_transform": "translation",
     "flat_in_exported_frame": "flat",
     "crs_resolvable": "source CRS",
-    "point_count_within_cap": "at most 2,000,000 points",
     "projected_metre_crs": "projected CRS in metres",
 }
 REASON_3D = "3D-only product: no map-placed or RFC 7946 web form"
@@ -292,15 +291,17 @@ def test_listing_includes_the_export_declaration():
         {
             "smoke": datasets.smoke,
             "orthophoto": datasets.orthophoto,
+            "point_cloud": datasets.point_cloud,
             "terrain_surface_mesh": datasets.terrain_surface_mesh,
         }
     )
     [smoke] = rows["synthetic"]
-    [orthophoto] = rows["raw"]
+    [orthophoto, point_cloud] = rows["raw"]
     [terrain] = rows["derived"]
     assert smoke[-1] == (
         "field: none; slice: geojson*, png*, tif*; streamlines: geojson*, glb*"
     )
     assert orthophoto[-1] == "raster: png, tif; tiles: none"
+    assert point_cloud[-1] == "glb"
     assert terrain[-1] == "mesh: geojson*, glb; raster: png, tif"
     assert "Web export" in datasets.info(print=False)

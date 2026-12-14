@@ -46,11 +46,14 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
     geometry only; the buildings it leaves out are counted in one warning.
     A City is merged the same way, with its terrain mesh, into the parts of
     ``_glb_city_parts``, and is geometry only. A Mesh has no parts here.
-    A PointCloud of at most ``_GLB_POINT_CAP`` points takes the attributes
-    of ``_glb_point_attributes`` and has no rendering; a larger one raises
-    first. A StreamlineCollection becomes the lines and joined vertex Fields
-    of ``_glb_lines``, and its lines left out are counted in one warning, as
-    buildings are; its Fields are written as a Mesh's vertex Fields are.
+    A PointCloud takes the attributes of ``_glb_point_attributes`` and has no
+    rendering; one of more than ``_GLB_POINT_CAP`` points is validated and
+    sampled to that many rows by ``_glb_point_sample``, and the rows it leaves
+    out are counted in one warning. The check of finite vertices applies to
+    the rows drawn, after the root transform. A StreamlineCollection becomes
+    the lines and joined vertex Fields of ``_glb_lines``, and its lines left
+    out are counted in one warning, as buildings are; its Fields are written
+    as a Mesh's vertex Fields are.
     Without Fields the GLB of a Mesh or StreamlineCollection is geometry
     only, with no attributes and no rendering. Otherwise one Field is
     written as ``_glb_field_attributes`` selects and writes it. The CRS must
@@ -71,11 +74,9 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
     if band is not None:
         raise ValueError('band applies to format="png", not "glb"')
     points = isinstance(obj, PointCloud)
-    if points and len(obj.points) > _GLB_POINT_CAP:
-        raise ValueError(
-            f"Canonical GLB export takes at most {_GLB_POINT_CAP:,} points; "
-            f"this PointCloud has {len(obj.points):,}"
-        )
+    sampled = []
+    if points:
+        obj, sampled = _glb_point_sample(obj)
     model = exported_coordinates(obj)
     lines = isinstance(model, StreamlineCollection)
     geometry = _glb_geometry(model, points, lines)
@@ -136,8 +137,53 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
         )
     parts = _glb_ground_parts(obj, mesh) if isinstance(model, Mesh) else None
     return _GlbArtifact(
-        mesh, crs, attributes, rendering, geometry.parts or parts, geometry.notes
+        mesh,
+        crs,
+        attributes,
+        rendering,
+        geometry.parts or parts,
+        [*geometry.notes, *sampled],
     )
+
+
+def _glb_point_sample(cloud):
+    """Return the PointCloud a GLB of ``cloud`` writes, and its manifest
+    warnings.
+
+    At most ``_GLB_POINT_CAP`` points, ``cloud`` itself and no warning. Over
+    it, ``cloud`` is first validated as canonical export validates it, then
+    its ``n`` rows are cut into ``_GLB_POINT_CAP`` blocks of consecutive
+    rows and one row of each block is drawn with a generator seeded with
+    ``_GLB_POINT_SEED``: the same ordered input in the same software
+    environment gives the same rows, distinct and in input order. The
+    sample is a shallow copy with the drawn rows of ``points`` and of a
+    nonempty ``classification`` and ``intensity``, without returns, Fields,
+    TimeSeries or regions, none of which a points GLB writes; ``cloud`` is
+    not changed. One warning counts the rows left out.
+    """
+    import copy
+
+    import numpy as np
+
+    from ..model import exchange
+
+    n, cap = len(cloud.points), _GLB_POINT_CAP
+    if n <= cap:
+        return cloud, []
+    exchange.validate(cloud)
+    rng = np.random.default_rng(_GLB_POINT_SEED)
+    edges = np.arange(cap + 1) * n // cap
+    rows = rng.integers(edges[:-1], edges[1:])
+    sample = copy.copy(cloud)
+    sample.points = cloud.points[rows]
+    for name in ("classification", "intensity"):
+        values = getattr(cloud, name)
+        if values.size:
+            setattr(sample, name, values[rows])
+    sample.return_number = sample.num_returns = np.empty(0)
+    sample.fields, sample.time_series, sample.regions = [], [], []
+    sample.calculate_bounds()
+    return sample, [f"{n - cap} of {n}{_SAMPLED_POINTS}"]
 
 
 def _glb_ground_parts(obj, mesh):
@@ -407,9 +453,15 @@ _UNMESHABLE_SURFACES = " surfaces could not be meshed as given"
 # Ends the manifest warning that counts the streamlines a GLB leaves out.
 _SHORT_STREAMLINES = " streamlines have fewer than two vertices"
 
-# The most points a canonical GLB of a PointCloud holds: the point_cloud
-# Dataset's point_count_within_cap precondition.
-_GLB_POINT_CAP = 2_000_000
+# The most points a canonical GLB of a PointCloud writes; a larger cloud is
+# sampled to this many rows.
+_GLB_POINT_CAP = 5_000_000
+
+# The seed of the draw that samples a PointCloud over _GLB_POINT_CAP.
+_GLB_POINT_SEED = 0
+
+# Ends the manifest warning that counts the points a GLB leaves out.
+_SAMPLED_POINTS = " points left out of the GLB to meet its point cap"
 
 # sRGB colours of the ASPRS LAS 1.4 standard point classes in a GLB; any other
 # class value takes _OTHER_POINT_CLASS.
@@ -742,8 +794,8 @@ def _write_glb_artifact(
     StreamlineCollection as lines. Returns the placement in ``crs``, spelled
     as pyproj writes it (``EPSG:3006`` for ``epsg:3006``): ``bounds`` and
     ``bounds_wgs84`` cover the vertices that faces or written line segments
-    use, or every point, and ``origin``, the root translation, is the centre
-    of ``bounds``.
+    use, or every point drawn, and ``origin``, the root translation, is the
+    centre of ``bounds``.
     """
     import numpy as np
     from pyproj import CRS

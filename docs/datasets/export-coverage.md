@@ -36,7 +36,7 @@ and fails when this page differs.
 | `ocean` | - | `SensorCollection` | yes | `geojson` | none | none |
 | `orthophoto` | `raster` | `Raster` | yes | `png`, `tif` | none | none |
 | `orthophoto` | `tiles` | `RasterTileCollection` | yes | none | none | geojson, png, tif: tile collections have no web artifact; use the raster product for imagery |
-| `point_cloud` | - | `PointCloud` | yes | `glb` | glb: point_count_within_cap | geojson, png, tif: 3D-only product: no map-placed or RFC 7946 web form |
+| `point_cloud` | - | `PointCloud` | yes | `glb` | none | geojson, png, tif: 3D-only product: no map-placed or RFC 7946 web form |
 | `printable_city_tiles` | - | `Object` | yes | `geojson` | none | none |
 | `roads` | - | `RoadNetwork` | yes | `geojson` | none | none |
 | `satellite_imagery` | - | `Raster` | yes | `png`, `tif` | none | none |
@@ -76,10 +76,6 @@ and fails when this page differs.
     are built from real terrain or buildings, so their GeoJSON export raises
     `Mesh.to_geojson requires a flat mesh`; request `glb` for them.
     `city_flat_mesh` is flat and exports GeoJSON.
-  - `point_count_within_cap`: the point cloud holds at most 2,000,000 points,
-    so that one GLB stays a job-sized download (24 MB of positions, 48 MB
-    with classification, intensity and colours). A larger cloud is
-    refused; no GLB is written.
   - `projected_metre_crs`: the source CRS is projected, with every axis in
     metres, as a GLB needs. `smoke` with `product="streamlines"` takes its
     CRS from the `crs` argument; a geographic one such as `EPSG:4326` exports
@@ -212,9 +208,9 @@ size and SHA-256 digest before use.
 
 `terrain_surface_mesh` with `product="mesh"`, `city_surface_mesh`,
 `city_flat_mesh`, `buildings`, `city`, `point_cloud` and `smoke` with
-`product="streamlines"` offer it. Besides the point cap and the Field errors
-below, export raises before anything is written when there is nothing to draw,
-a vertex is not finite, the streamlines drawn are not all 3-D with the same
+`product="streamlines"` offer it. Besides the Field errors below, export
+raises before anything is written when there is nothing to draw, a vertex is
+not finite, the streamlines drawn are not all 3-D with the same
 Fields, or the CRS is not projected in metres (`projected_metre_crs`). A
 compound CRS, such as EPSG:7415, counts by its projected horizontal part, and
 its vertical axis must be in metres too.
@@ -224,9 +220,10 @@ The manifest entry has `format` `glb`, `media_type` `model/gltf-binary`,
 pyproj spells it (`EPSG:3006`); `origin` `[Ox, Oy, Oz]` and `bounds` `[minx,
 miny, minz, maxx, maxy, maxz]` in that CRS, z up; and `bounds_wgs84` `[minlon,
 minlat, maxlon, maxlat]`. `bounds` covers what is drawn: the vertices that
-triangles or written line segments use, or every point, and `origin` is its
-centre. A Mesh written as one node keeps vertices no triangle uses, and lines
-keep those of segments left out, so the file's own extent can exceed `bounds`.
+triangles or written line segments use, or every point drawn, and `origin` is
+its centre. A Mesh written as one node keeps vertices no triangle uses, and
+lines keep those of segments left out, so the file's own extent can exceed
+`bounds`.
 
 The file is glTF 2.0 binary in metres, y-up: `(x, y, z)` is `(east, up,
 -north)`. One root node has the translation `[Ox, Oz, -Oy]`, the origin, and
@@ -292,23 +289,33 @@ surfaces were repaired or left out. A building without such a MultiSurface, or
 whose mesh has no triangles, is left out, and the manifest's `warnings` count
 those buildings.
 
-A point cloud has one vertex per point and no indices. `_CLASSIFICATION` and
-`_INTENSITY` hold its raw values when it has them; with a classification,
-`COLOR_0` gives each class its ASPRS LAS 1.4 colour (in sRGB, ground
-`#a0522d`, building `#e6cc79`, water `#1e88e5`; a class outside the standard
-set is cyan `#00bcd4`). Export refuses more than 2,000,000 points
-(`point_count_within_cap`). `GLTFLoader` draws points one pixel wide unless
-the viewer sets a size.
+A point cloud has one vertex per selected input row and no indices.
+`_CLASSIFICATION` and `_INTENSITY` hold the raw values of those rows when the
+cloud has them; with a classification, `COLOR_0` gives each class its ASPRS
+LAS 1.4 colour (in sRGB, ground `#a0522d`, building `#e6cc79`, water
+`#1e88e5`; a class outside the standard set is cyan `#00bcd4`). A GLB holds at
+most 5,000,000 rows, so that it stays a job-sized download (60 MB of
+positions, 120 MB with classification, intensity and colours, at 24 bytes a
+point). Rows, not distinct positions, are counted, since points may repeat the
+same XYZ. A larger cloud is first validated as canonical export validates it,
+then sampled: its rows are cut into 5,000,000 blocks of consecutive rows and
+one random row of each block is drawn, so the GLB holds exactly 5,000,000
+distinct rows in input order. The same ordered input in the same software
+environment gives the same rows and the same GLB. The manifest's `warnings`
+count the rows left out, as in `3946000 of 8946000 points left out of the GLB
+to meet its point cap`, and `placement` covers the rows drawn. The package's
+canonical model keeps every point. `GLTFLoader` draws points one pixel wide
+unless the viewer sets a size.
 
 Streamlines have uint32 index pairs `(i, i + 1)` joining consecutive vertices
 of one line, never two lines. `GLTFLoader` makes a `LineSegments`, which WebGL
 draws one pixel wide. A streamline with fewer than two vertices is left out,
 and the manifest's `warnings` count those streamlines.
 
-A count of buildings or streamlines left out, and a building's repaired or
-left-out surfaces, describe their own GLB. Loading the package restores them
-into the model's Dataset Context, but every canonical export, in any format,
-leaves them out of the new manifest; a GLB writes its own.
+A count of buildings, streamlines or points left out, and a building's
+repaired or left-out surfaces, describe their own GLB. Loading the package
+restores them into the model's Dataset Context, but every canonical export, in
+any format, leaves them out of the new manifest; a GLB writes its own.
 
 A Mesh or streamlines with Fields carry one: the one `field=` names, else the
 only one, else the product's glb `field` default (`speed` for streamlines);

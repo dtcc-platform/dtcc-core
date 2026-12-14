@@ -16,6 +16,7 @@ from inspect import signature
 from pathlib import Path
 
 from dtcc_core.datasets._glb import (
+    _SAMPLED_POINTS,
     _SHORT_STREAMLINES,
     _UNMESHABLE_SURFACES,
     _UNMESHED_BUILDINGS,
@@ -192,13 +193,15 @@ def export_model_package(
     buildings left out, and name each building with surfaces that could not
     be meshed as given, which are cleaned and meshed again or left out. A City gives a ``terrain`` child node with its
     terrain mesh, then a ``buildings`` child node holding those building
-    nodes. A PointCloud of at most 2,000,000 points gives one POINTS
-    primitive, with its classification and intensity as raw attributes and
-    colours from its classes. A StreamlineCollection gives one LINES
-    primitive of its lines of two or more vertices; the manifest warnings
-    count the others. A count describes its own GLB: every canonical export
-    leaves out the counts its model's context carries. On a Mesh or
-    StreamlineCollection with Fields, field (else the only Field, else the
+    nodes. A PointCloud gives one POINTS primitive of at most 5,000,000
+    rows, with their classification and intensity as raw attributes and
+    colours from their classes; a larger cloud is sampled to that many
+    distinct rows, and the manifest warnings count the rest. A
+    StreamlineCollection gives one LINES primitive of its lines of two or
+    more vertices; the manifest warnings count the others. A count describes
+    its own GLB: every canonical export leaves out the counts its model's
+    context carries. On a Mesh or StreamlineCollection with Fields, field
+    (else the only Field, else the
     glb ``field`` default of the Dataset's export entry) selects the Field
     written as a raw vertex attribute and as colours, which colormap,
     value_range and unit control as for PNG; band does not apply. Legacy
@@ -383,7 +386,9 @@ def _write_directory_package(
         manifest.health = context.health
         # A restored context can carry the notes of an earlier GLB; only this
         # export's own GLB notes are written.
-        counts = "|".join(map(re.escape, (_UNMESHED_BUILDINGS, _SHORT_STREAMLINES)))
+        counts = "|".join(
+            map(re.escape, (_UNMESHED_BUILDINGS, _SHORT_STREAMLINES, _SAMPLED_POINTS))
+        )
         surfaces = re.escape(_UNMESHABLE_SURFACES)
         manifest.warnings = [
             text
