@@ -47,9 +47,9 @@ def _prepare_glb_artifact(obj, field, band, colormap, value_range, unit):
     A City is merged the same way, with its terrain mesh, into the parts of
     ``_glb_city_parts``, and is geometry only. A Mesh has no parts here.
     A PointCloud takes the attributes of ``_glb_point_attributes`` and has no
-    rendering; one of more than ``_GLB_POINT_CAP`` points is validated and
-    sampled to that many rows by ``_glb_point_sample``, and the rows it leaves
-    out are counted in one warning. The check of finite vertices applies to
+    rendering; one of more points than the cap of ``_glb_point_sample`` is
+    validated and sampled to that many rows, and the rows it leaves out are
+    counted in one warning. The check of finite vertices applies to
     the rows drawn, after the root transform. A StreamlineCollection becomes
     the lines and joined vertex Fields of ``_glb_lines``, and its lines left
     out are counted in one warning, as buildings are; its Fields are written
@@ -150,12 +150,15 @@ def _glb_point_sample(cloud):
     """Return the PointCloud a GLB of ``cloud`` writes, and its manifest
     warnings.
 
-    At most ``_GLB_POINT_CAP`` points, ``cloud`` itself and no warning. Over
-    it, ``cloud`` is first validated as canonical export validates it, then
-    its ``n`` rows are cut into ``_GLB_POINT_CAP`` blocks of consecutive
-    rows and one row of each block is drawn with a generator seeded with
-    ``_GLB_POINT_SEED``: the same ordered input in the same software
-    environment gives the same rows, distinct and in input order. The
+    The cap is the environment variable ``DTCC_GLB_POINT_CAP``, read at each
+    call, else ``_GLB_POINT_CAP``; a value that is not a positive integer is
+    ignored with a warning. At most the cap, ``cloud`` itself and no
+    warning. Over it, ``cloud`` is first validated as canonical export
+    validates it, then its ``n`` rows are cut into as many blocks of
+    consecutive rows as the cap and one row of each block is drawn with a
+    generator seeded with ``_GLB_POINT_SEED``: the same ordered input, in
+    the same software environment, with the same cap, gives the same rows,
+    distinct and in input order. The
     sample is a shallow copy with the drawn rows of ``points`` and of a
     nonempty ``classification`` and ``intensity``, without returns, Fields,
     TimeSeries or regions, none of which a points GLB writes; ``cloud`` is
@@ -165,9 +168,11 @@ def _glb_point_sample(cloud):
 
     import numpy as np
 
+    from ..io.data.lidar import _env_int
     from ..model import exchange
 
-    n, cap = len(cloud.points), _GLB_POINT_CAP
+    n = len(cloud.points)
+    cap = _env_int("DTCC_GLB_POINT_CAP", _GLB_POINT_CAP, minimum=1)
     if n <= cap:
         return cloud, []
     exchange.validate(cloud)
@@ -453,11 +458,11 @@ _UNMESHABLE_SURFACES = " surfaces could not be meshed as given"
 # Ends the manifest warning that counts the streamlines a GLB leaves out.
 _SHORT_STREAMLINES = " streamlines have fewer than two vertices"
 
-# The most points a canonical GLB of a PointCloud writes; a larger cloud is
-# sampled to this many rows.
+# The most points a canonical GLB of a PointCloud writes, unless
+# DTCC_GLB_POINT_CAP sets it; a larger cloud is sampled to that many rows.
 _GLB_POINT_CAP = 5_000_000
 
-# The seed of the draw that samples a PointCloud over _GLB_POINT_CAP.
+# The seed of the draw that samples a PointCloud over the cap.
 _GLB_POINT_SEED = 0
 
 # Ends the manifest warning that counts the points a GLB leaves out.

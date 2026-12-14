@@ -194,9 +194,10 @@ def export_model_package(
     be meshed as given, which are cleaned and meshed again or left out. A City gives a ``terrain`` child node with its
     terrain mesh, then a ``buildings`` child node holding those building
     nodes. A PointCloud gives one POINTS primitive of at most 5,000,000
-    rows, with their classification and intensity as raw attributes and
-    colours from their classes; a larger cloud is sampled to that many
-    distinct rows, and the manifest warnings count the rest. A
+    rows by default, or as many as the ``DTCC_GLB_POINT_CAP`` environment
+    variable sets, with their classification and intensity as raw
+    attributes and colours from their classes; a larger cloud is sampled to
+    that many distinct rows, and the manifest warnings count the rest. A
     StreamlineCollection gives one LINES primitive of its lines of two or
     more vertices; the manifest warnings count the others. A count describes
     its own GLB: every canonical export leaves out the counts its model's

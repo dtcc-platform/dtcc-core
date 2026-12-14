@@ -294,14 +294,18 @@ A point cloud has one vertex per selected input row and no indices.
 cloud has them; with a classification, `COLOR_0` gives each class its ASPRS
 LAS 1.4 colour (in sRGB, ground `#a0522d`, building `#e6cc79`, water
 `#1e88e5`; a class outside the standard set is cyan `#00bcd4`). A GLB holds at
-most 5,000,000 rows, so that it stays a job-sized download (60 MB of
-positions, 120 MB with classification, intensity and colours, at 24 bytes a
-point). Rows, not distinct positions, are counted, since points may repeat the
-same XYZ. A larger cloud is first validated as canonical export validates it,
-then sampled: its rows are cut into 5,000,000 blocks of consecutive rows and
-one random row of each block is drawn, so the GLB holds exactly 5,000,000
-distinct rows in input order. The same ordered input in the same software
-environment gives the same rows and the same GLB. The manifest's `warnings`
+most as many rows as its point cap: 5,000,000 by default, so that it stays a
+job-sized download (60 MB of positions, 120 MB with classification, intensity
+and colours, at 24 bytes a point). The environment variable
+`DTCC_GLB_POINT_CAP` sets the cap, read at each export; a value that is not a
+positive integer is ignored with a warning, and the default applies. Rows, not
+distinct positions, are counted, since points may repeat the same XYZ. A
+larger cloud is first validated as canonical export validates it, then
+sampled: its rows are cut into as many blocks of consecutive rows as the cap
+and one random row of each block is drawn, so the GLB holds exactly the cap's
+number of distinct rows, in input order. The same ordered input, in the same
+software environment, with the same cap, gives the same rows and the same GLB.
+The manifest's `warnings`
 count the rows left out, as in `3946000 of 8946000 points left out of the GLB
 to meet its point cap`, and `placement` covers the rows drawn. The package's
 canonical model keeps every point. `GLTFLoader` draws points one pixel wide

@@ -1846,6 +1846,12 @@ SAMPLED = " points left out of the GLB to meet its point cap"
 CLASS_COLOURS = [_linear_hex(c) for c in ("#a0522d", "#e6cc79", "#1e88e5", "#00bcd4")]
 
 
+def _cap(monkeypatch, cap):
+    """Set the GLB point cap to ``cap``, with no DTCC_GLB_POINT_CAP to override it."""
+    monkeypatch.delenv("DTCC_GLB_POINT_CAP", raising=False)
+    monkeypatch.setattr(glb_module, "_GLB_POINT_CAP", cap)
+
+
 def _rows(n):
     """``n`` points on the site, told apart by x, with CLASSES in turn and
     intensities 0, 100, 200 and so on."""
@@ -1862,7 +1868,7 @@ def _drawn(n, cap):
 
 
 def test_glb_point_cloud_over_the_cap_is_sampled(tmp_path, monkeypatch):
-    monkeypatch.setattr(glb_module, "_GLB_POINT_CAP", 4)
+    _cap(monkeypatch, 4)
     points, classes, intensity = _rows(32)
     cloud = _cloud(points, classification=classes, intensity=intensity)
 
@@ -1880,7 +1886,7 @@ def test_glb_point_cloud_over_the_cap_is_sampled(tmp_path, monkeypatch):
 
 
 def test_glb_point_sample_without_classification_has_no_colours(tmp_path, monkeypatch):
-    monkeypatch.setattr(glb_module, "_GLB_POINT_CAP", 4)
+    _cap(monkeypatch, 4)
     points, _, intensity = _rows(32)
 
     package, artifact = _export(_cloud(points, intensity=intensity), tmp_path / "pkg")
@@ -1893,7 +1899,7 @@ def test_glb_point_sample_without_classification_has_no_colours(tmp_path, monkey
 def test_glb_point_sample_is_placed_with_its_root_transform_applied(
     tmp_path, monkeypatch
 ):
-    monkeypatch.setattr(glb_module, "_GLB_POINT_CAP", 4)
+    _cap(monkeypatch, 4)
     points, classes, _ = _rows(32)
     cloud = _cloud(points, classification=classes)
     cloud.transform.affine[:] = _about_centre(QUARTER_TURN)
@@ -1915,7 +1921,7 @@ def test_glb_point_sample_is_placed_with_its_root_transform_applied(
 
 
 def test_glb_point_sample_is_placed_by_the_rows_drawn(tmp_path, monkeypatch):
-    monkeypatch.setattr(glb_module, "_GLB_POINT_CAP", 4)
+    _cap(monkeypatch, 4)
     # An octahedron: each point is alone at one end of one axis, so any
     # sample of four leaves out an end.
     points = CENTRE + 10.0 * np.vstack([np.eye(3), -np.eye(3)])
@@ -1929,7 +1935,7 @@ def test_glb_point_sample_is_placed_by_the_rows_drawn(tmp_path, monkeypatch):
 
 
 def test_glb_point_sample_leaves_the_model_whole(tmp_path, monkeypatch):
-    monkeypatch.setattr(glb_module, "_GLB_POINT_CAP", 4)
+    _cap(monkeypatch, 4)
     points, classes, intensity = _rows(32)
     ones = np.ones(32, dtype=np.uint8)
     cloud = _cloud(
@@ -1962,7 +1968,7 @@ def test_glb_point_sample_leaves_the_model_whole(tmp_path, monkeypatch):
 
 
 def test_glb_point_sample_count_follows_the_cap(tmp_path, monkeypatch):
-    monkeypatch.setattr(glb_module, "_GLB_POINT_CAP", 4)
+    _cap(monkeypatch, 4)
     points, classes, _ = _rows(6)
     first_package, first = _export(
         _cloud(points, classification=classes), tmp_path / "first"
@@ -1970,9 +1976,9 @@ def test_glb_point_sample_count_follows_the_cap(tmp_path, monkeypatch):
     restored = load_model_package(tmp_path / "first")
 
     same_package, same = _export(restored, tmp_path / "same")
-    monkeypatch.setattr(glb_module, "_GLB_POINT_CAP", 5)
+    _cap(monkeypatch, 5)
     five_package, _ = _export(restored, tmp_path / "five")
-    monkeypatch.setattr(glb_module, "_GLB_POINT_CAP", 6)
+    _cap(monkeypatch, 6)
     six_package, six = _export(restored, tmp_path / "six")
 
     assert len(restored.points) == 6
@@ -2038,7 +2044,7 @@ def _misaligned():
 def test_glb_point_cloud_over_the_cap_is_validated_before_sampling(
     tmp_path, monkeypatch, make, message
 ):
-    monkeypatch.setattr(glb_module, "_GLB_POINT_CAP", 4)
+    _cap(monkeypatch, 4)
     model = make()
 
     with pytest.raises(ValueError, match=re.escape(message)):
@@ -2048,6 +2054,27 @@ def test_glb_point_cloud_over_the_cap_is_validated_before_sampling(
 
 def test_glb_point_cap_defaults_to_five_million():
     assert glb_module._GLB_POINT_CAP == 5_000_000
+
+
+def test_glb_point_cap_is_read_from_the_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("DTCC_GLB_POINT_CAP", "4")
+
+    package, _ = _export(_cloud(_rows(6)[0]), tmp_path / "pkg")
+
+    assert package.manifest.warnings == [f"2 of 6{SAMPLED}"]
+
+
+@pytest.mark.parametrize("value", ["abc", "0", "-5"])
+def test_glb_point_cap_ignores_an_invalid_environment_value(
+    tmp_path, monkeypatch, capsys, value
+):
+    monkeypatch.setattr(glb_module, "_GLB_POINT_CAP", 4)
+    monkeypatch.setenv("DTCC_GLB_POINT_CAP", value)
+
+    package, _ = _export(_cloud(_rows(6)[0]), tmp_path / "pkg")
+
+    assert package.manifest.warnings == [f"2 of 6{SAMPLED}"]
+    assert "Ignoring invalid DTCC_GLB_POINT_CAP" in capsys.readouterr().err
 
 
 # Streamlines
@@ -2337,7 +2364,7 @@ def test_glb_streamlines_take_the_crs_their_geojson_resolves(tmp_path):
 def test_glb_count_is_left_out_of_later_exports(
     tmp_path, monkeypatch, make, count, fmt
 ):
-    monkeypatch.setattr(glb_module, "_GLB_POINT_CAP", 4)
+    _cap(monkeypatch, 4)
     upstream = [
         f"upstream: 2{UNMESHED}",
         f"upstream: 2{SHORT_LINES}",
