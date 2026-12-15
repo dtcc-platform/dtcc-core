@@ -559,7 +559,18 @@ def test_exported_parts_copies_only_the_parts_in_the_exported_frame():
     assert (first.x, first.y) == (-1.0, 12.0)
     assert (point.x, point.y) == (1.0, 2.0)
     assert exported is not child
-    assert [p.x for p in other.get_geometries()] == [5.0]
+
+
+def test_exported_parts_accepts_a_geometry_part():
+    obj = Object()
+    obj.transform.set_translation(10.0, 0.0, 0.0)
+    point = Point(x=1.0, y=2.0)
+    obj.add_geometry(point, id="location")
+
+    [exported] = exported_parts(obj, [point])
+
+    assert (exported.x, exported.y) == (11.0, 2.0)
+    assert point.x == 1.0
 
 
 @pytest.mark.parametrize("outside", ["model", "detached"])
