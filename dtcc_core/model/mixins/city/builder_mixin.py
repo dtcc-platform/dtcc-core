@@ -178,10 +178,10 @@ class CityBuilderMixin:
         rebuild: bool = True,
         calculate_heights: bool = True,
         log_rejections: bool = False,
-        lod2_method: str = "catalogue",
+        lod2_method: str = "auto",
     ) -> "T_City":
         """
-        Build LOD2 buildings using catalogue roofs or ``lod2_method='ransac'``.
+        Build LOD2 buildings using the catalogue and local-plane roof pipeline.
 
         The generated LOD2 geometry is stored only when the builder validates a
         watertight shell. Buildings that cannot produce LOD2 keep or receive
@@ -249,7 +249,7 @@ class CityBuilderMixin:
         pipeline_mode: str = "strict",
         isolated: bool = False,
         *,
-        lod2_method: str = "catalogue",
+        lod2_method: str = "auto",
         roof_options=None,
         compact_surface=None,
         stage_audit=None,
@@ -286,8 +286,8 @@ class CityBuilderMixin:
         `lod` : {"lod1", "lod2"} or GeometryType, optional
             Requested output level, default "lod1". LOD2 reconstructs roofs from
             observations in either isolation mode; it does not support volumes.
-        `lod2_method` : {"catalogue", "ransac"}, keyword-only
-            LOD2 reconstruction algorithm, default "catalogue".
+        `lod2_method` : {"auto", "catalogue", "ransac"}, keyword-only
+            LOD2 reconstruction algorithm, default "auto".
         `roof_options` : RoofFitOptions or None, keyword-only
             Catalogue shapes and fit thresholds (see builder.roofs).
         `compact_surface` : CompactSurfaceOptions or None, keyword-only
@@ -416,7 +416,7 @@ class CityBuilderMixin:
         tetgen_switches=None,
         tetgen_switch_overrides=None,
         *,
-        lod2_method: str = "catalogue",
+        lod2_method: str = "auto",
         roof_options=None,
         compact_surface=None,
         show_footprints: bool = False,
@@ -437,8 +437,8 @@ class CityBuilderMixin:
         ----------
         lod : {"lod1", "lod2"}, optional
             Requested output detail, default "lod1". LOD2 uses the joint fitted
-            surface pipeline and catalogue roofs by default.
-        lod2_method : {"catalogue", "ransac"}, optional
+            surface pipeline with automatic roof selection by default.
+        lod2_method : {"auto", "catalogue", "ransac"}, optional
             Select the LOD2 roof reconstruction method.
         roof_options, compact_surface : optional
             LOD2 fitting and triangulation options, as in build_surface_mesh.

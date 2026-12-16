@@ -4,15 +4,18 @@ import importlib
 
 import numpy as np
 import pytest
+from shapely import contains_xy
 from shapely.geometry import box
 
 from dtcc_core import builder
+from dtcc_core.builder.geometry_builders.lod2 import is_watertight
 from dtcc_core.builder.meshing.roof_validation import validate_partition
+from dtcc_core.builder.meshing.tetgen import is_tetgen_available
 from dtcc_core.builder.roofs.ransac import RansacRoofModel, fit_ransac
-from dtcc_core.model import GeometryType
+from dtcc_core.model import GeometryType, PointCloud
 
 from .test_compact_integration import sample
-from .test_roof_catalogue import building, model
+from .test_roof_catalogue import building, city_of, model
 
 
 def arrays(mesh):
@@ -20,11 +23,11 @@ def arrays(mesh):
 
 
 @pytest.mark.parametrize("entry", ["city", "builder"])
-def test_lod2_defaults_to_catalogue_and_matches_explicit_method(entry):
+def test_lod2_defaults_to_auto_and_matches_explicit_method(entry):
     results = []
     for kwargs in (
         {"lod": "lod2"},
-        {"lod": GeometryType.LOD2, "lod2_method": "catalogue"},
+        {"lod": GeometryType.LOD2, "lod2_method": "auto"},
     ):
         city = sample()
         audit = {}
@@ -36,10 +39,141 @@ def test_lod2_defaults_to_catalogue_and_matches_explicit_method(entry):
         mesh = call(
             **kwargs, mesher="dtcc_mesher", stage_audit=audit, report_mesh_quality=False
         )
-        assert audit["requested_lod"] == "lod2" and audit["lod2_method"] == "catalogue"
+        assert audit["requested_lod"] == "lod2" and audit["lod2_method"] == "auto"
         assert audit["roof_catalogue"]["retained_nonflat_fits"] == 1
         results.append(arrays(mesh))
     assert all(np.array_equal(a, b) for a, b in zip(*results))
+
+
+def _stepped_source(courtyard=False):
+    polygon = box(0, 0, 20, 7)
+    if courtyard:
+        polygon = polygon.difference(box(2, 2, 4, 4))
+    source = building(polygon, model("flat", [10.0], polygon), observations=False)
+    xy = np.random.default_rng(42).uniform([0, 0], [20, 7], size=(3500, 2))
+    xy = xy[contains_xy(polygon, xy[:, 0], xy[:, 1])]
+    z = np.where(xy[:, 0] < 10, 5 + 0.3 * xy[:, 0], 15 - 0.2 * xy[:, 0])
+    source.add_geometry(PointCloud(points=np.c_[xy, z]), GeometryType.POINT_CLOUD)
+    return source
+
+
+def test_auto_accepts_expanded_catalogue_before_fitting_planes(monkeypatch):
+    from dtcc_core.builder.roofs import segmented
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Plane fitting ran after a catalogue roof was accepted")
+
+    monkeypatch.setattr(segmented, "plane_region_candidates", unexpected)
+    polygon = box(-10, -5, 10, 5)
+    source = building(polygon, model("asymmetric_gable", [0, 8, 0.85, 0.24], polygon))
+    builder.build_lod2_buildings([source])
+    audit = source.attributes["roof_reconstruction"]
+    assert audit["method"] == "catalogue" and audit["shape"] == "asymmetric_gable"
+    assert is_watertight(source.lod2, tolerance=1e-7)
+
+
+@pytest.mark.parametrize("courtyard", [False, True])
+def test_auto_fits_stepped_roof_as_closed_building(courtyard):
+    source = _stepped_source(courtyard)
+    builder.build_lod2_buildings([source])
+    audit = source.attributes["roof_reconstruction"]
+    assert audit["method"] == "plane_regions"
+    assert audit["diagnostics"]["previous_attempts"][0]["method"] == "catalogue"
+    assert is_watertight(source.lod2, tolerance=1e-7)
+
+
+def test_auto_retries_grid_outlines_when_continuous_outlines_fail_admission(
+    monkeypatch,
+):
+    from dtcc_core.builder.roofs import segmented
+    from dtcc_core.builder.roofs.automatic import fit_automatic
+
+    original = segmented._vector_domains
+    attempts = []
+
+    def vectorize(labels, transform, **kwargs):
+        return original(labels, transform)
+
+    def admit(model):
+        refined = model.diagnostics.get("outline_refined")
+        attempts.append(refined)
+        if refined:
+            raise ValueError("Invalid continuous outline")
+        return model.patches(footprint)
+
+    monkeypatch.setattr(segmented, "_vector_domains", vectorize)
+    source = _stepped_source()
+    footprint = source.lod0.to_polygon(simplify=0)
+    result, patches = fit_automatic(
+        footprint, source.point_cloud.points, 0, source_key="step", admit=admit
+    )
+
+    assert attempts == [True, False]
+    assert result.accepted and patches
+    assert not result.diagnostics["outline_refined"]
+
+
+def test_auto_consolidates_shallow_roof_regions_and_preserves_a_raised_level():
+    polygon = box(0, 0, 48, 20)
+    source = building(polygon, model("flat", [8.0], polygon), observations=False)
+    rng = np.random.default_rng(42)
+    xy = rng.uniform([0, 0], [48, 20], size=(4800, 2))
+    zones = np.searchsorted([10, 20, 30, 40], xy[:, 0])
+    z = np.array([8.0, 8.25, 8.5, 8.1, 11.5])[zones]
+    source.add_geometry(
+        PointCloud(points=np.c_[xy, z + rng.normal(0, 0.025, len(z))]),
+        GeometryType.POINT_CLOUD,
+    )
+
+    builder.build_lod2_buildings([source])
+
+    audit = source.attributes["roof_reconstruction"]
+    assert audit["method"] == "plane_regions"
+    assert audit["diagnostics"]["planes"] == 2
+    assert is_watertight(source.lod2, tolerance=1e-7)
+    triangles = np.array([surface.vertices for surface in source.lod2.surfaces])
+    normals = np.cross(
+        triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0]
+    )
+    roof_heights = triangles[normals[:, 2] > 1e-8, :, 2].mean(axis=1)
+    assert np.count_nonzero(roof_heights > 11.0) > 0
+    main_heights = roof_heights[roof_heights < 10.0]
+    assert len(main_heights) > 0 and np.ptp(main_heights) < 0.15
+
+
+@pytest.mark.parametrize("isolated", [False, True])
+def test_auto_retains_local_planes_through_city_meshing(isolated):
+    audit = {}
+    mesh = city_of([_stepped_source()]).build_surface_mesh(
+        lod="lod2",
+        isolated=isolated,
+        stage_audit=audit,
+        report_mesh_quality=False,
+    )
+    roof = audit["roof_catalogue"]
+    assert len(mesh.faces) > 0
+    assert roof["sources"][0]["diagnostics"]["method"] == "plane_regions"
+    assert roof["sources"][0]["final_outcome"] == "retained_fit"
+    assert not roof["block_fallbacks"]
+
+
+@pytest.mark.skipif(not is_tetgen_available(), reason="TetGen is not installed")
+def test_auto_stepped_roof_survives_volume_meshing():
+    audit = {}
+    volume = builder.build_city_volume_mesh(
+        city_of([_stepped_source()]),
+        lod="lod2",
+        max_mesh_size=6.0,
+        domain_height=35.0,
+        stage_audit=audit,
+        report_mesh_quality=False,
+    )
+    assert len(volume.cells) > 0
+    assert (
+        audit["roof_catalogue"]["sources"][0]["diagnostics"]["method"]
+        == "plane_regions"
+    )
+    assert audit["roof_catalogue"]["sources"][0]["final_outcome"] == "retained_fit"
 
 
 def test_output_lod1_matches_default_flat_mesh():

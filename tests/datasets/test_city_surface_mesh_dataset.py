@@ -68,7 +68,7 @@ def test_city_surface_mesh_default_build_returns_surface_mesh(
     mock_build_city_surface_mesh.assert_called_once_with(
         city,
         lod="lod1",
-        lod2_method="catalogue",
+        lod2_method="auto",
         max_mesh_size=10.0,
         min_mesh_angle=25.0,
         min_building_detail=0.5,

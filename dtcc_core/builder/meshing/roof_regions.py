@@ -1,16 +1,23 @@
 """Resolve source-labelled cleaned cells and transfer ephemeral fitted roofs."""
 
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from functools import partial
 
 import numpy as np
+from shapely import affinity
+from shapely.errors import GEOSException
 
 from ...common.progress import report_progress
 from ...model import GeometryType
 from ..cleaning.blocks import source_footprint, source_id
 from ..geometry_policy import COINCIDENCE
 from ..roofs import RoofFitResult, RoofPatch, fit_roof
+from ..roofs.automatic import fit_automatic
 from ..roofs.partition import polygon_parts
+from ..roofs.types import RoofFitOptions
+from .roof_interfaces import RoofAssemblyError, node_interfaces
+from .roof_validation import validate_partition
 
 
 @dataclass
@@ -23,6 +30,18 @@ class RoofBlock:
     lod1_patches: list
     source_keys: list[str]
     subdivision_audit: dict = field(default_factory=dict)
+    plane_fallbacks: dict = field(default_factory=dict)
+
+
+def _transfer_roof(model, target, output, ground):
+    patches = model.patches(target, block_id=output)
+    validate_partition(patches, target)
+    if any(
+        np.min(p.height(np.asarray(p.polygon.exterior.coords))) <= ground
+        for p in patches
+    ):
+        raise ValueError("Transferred roof intersects the source foundation")
+    return patches
 
 
 def source_roofs(
@@ -37,7 +56,7 @@ def source_roofs(
     clip_boundary=None,
 ):
     """Use exact cleaner associations; never recover partitions by proximity."""
-    fitted, rows, blocks = {}, [], []
+    fitted, plane_fits, rows, blocks = {}, {}, [], []
     for index, (polygon, output) in enumerate(selected):
         cells = cleaned.output_cells[output] if cleaned.output_cells else []
         from ..cleaning.subdivision import canonical_source_subdivision
@@ -58,8 +77,6 @@ def source_roofs(
                 and polygon.intersects(clip_boundary),
             )
         except ValueError as exc:
-            from .roof_interfaces import RoofAssemblyError
-
             raise RoofAssemblyError(
                 f"LOD2 cleaned_subdivision block {output}: {exc}", block_ids=[output]
             ) from exc
@@ -72,7 +89,7 @@ def source_roofs(
             (unary_union(parts), label)
             for label, parts in sorted(grouped_cells.items())
         ]
-        keys, patches = [], []
+        keys, patches, plane_fallbacks = [], [], {}
         from ..cleaning.levels import group_levels
 
         original_cells = cleaned.output_cells[output] if cleaned.output_cells else []
@@ -129,6 +146,7 @@ def source_roofs(
             source = parent if part_index is None else parent.building_parts[part_index]
             key = str(source_id(source))
             keys.append(key)
+            transferred = None
             if label not in fitted:
                 footprint = source_footprint(source)
                 evidence = (
@@ -166,6 +184,31 @@ def source_roofs(
                     evidence = (
                         "cleaned cell only; original orientation evidence unavailable"
                     )
+                elif method == "auto":
+                    result, transferred = fit_automatic(
+                        footprint,
+                        points,
+                        ground,
+                        source_key=key,
+                        options=options,
+                        admit=partial(
+                            _transfer_roof, target=target, output=output, ground=ground
+                        ),
+                    )
+                    if result.diagnostics.get("method") == "catalogue":
+                        from ..roofs.segmented import fit_plane_regions
+
+                        plane_fits[label] = (
+                            partial(
+                                fit_plane_regions,
+                                footprint,
+                                points,
+                                ground,
+                                source_key=key,
+                                options=options or RoofFitOptions(),
+                            ),
+                            ground,
+                        )
                 elif method == "ransac":
                     from ..roofs.ransac import fit_ransac
 
@@ -204,12 +247,19 @@ def source_roofs(
                     )
                 rows.append(row)
             result = fitted[label]
+            if label in plane_fits:
+                fit, ground = plane_fits[label]
+                plane_fallbacks[key] = (
+                    fit,
+                    partial(
+                        _transfer_roof, target=target, output=output, ground=ground
+                    ),
+                )
             if result.accepted:
-                from .roof_validation import validate_partition
-
                 try:
-                    transferred = result.model.patches(target, block_id=output)
-                    validate_partition(transferred, target)
+                    if transferred is None:
+                        transferred = result.model.patches(target, block_id=output)
+                        validate_partition(transferred, target)
                 except (ValueError, RuntimeError) as exc:
                     result.diagnostics.setdefault("transfer_rejections", []).append(
                         str(exc)
@@ -232,7 +282,13 @@ def source_roofs(
                     if p.source_key == key and p.polygon.intersection(target).area > 0
                 )
         block = RoofBlock(
-            output, polygon, patches, fallback, list(dict.fromkeys(keys)), subdivision
+            output,
+            polygon,
+            patches,
+            fallback,
+            list(dict.fromkeys(keys)),
+            subdivision,
+            plane_fallbacks,
         )
         if not cells:
             # The cleaner deliberately discarded the partition. Its single
@@ -262,8 +318,6 @@ def source_roofs(
 
 def validate_roof_clearance(patches, contact):
     """Require positive clearance against the block floor and exterior seam."""
-    from .roof_interfaces import RoofAssemblyError
-
     worst = min(
         contact.clearances(patches).values(),
         key=lambda item: item["clearance_m"],
@@ -288,12 +342,114 @@ def validate_roof_clearance(patches, contact):
     return worst
 
 
-def admit_roofs(patches, blocks, rows, bases, *, contact=None):
+def _minimum_roof_height(patch):
+    return min(
+        float(np.min(patch.height(np.asarray(ring.coords))))
+        for ring in [patch.polygon.exterior, *patch.polygon.interiors]
+    )
+
+
+def _terrain_rejections(patches, bases, contact):
+    if contact is not None:
+        for item in contact.clearances(patches).values():
+            if item["clearance_m"] <= COINCIDENCE:
+                reference = (
+                    "block minimum terrain elevation"
+                    if item["reference"] == "block_minimum_dem"
+                    else "exterior terrain"
+                )
+                yield (
+                    item["source_key"],
+                    dict(item, reason=f"roof meets or crosses the {reference}"),
+                )
+        return
+    for patch in patches:
+        minimum = _minimum_roof_height(patch)
+        if minimum <= bases[patch.block_id] + COINCIDENCE:
+            yield (
+                patch.source_key,
+                dict(
+                    block_id=patch.block_id,
+                    patch_id=patch.patch_id,
+                    minimum_roof_m=minimum,
+                    foundation_m=bases[patch.block_id],
+                    reason="transferred affine roof intersects its terrain foundation",
+                ),
+            )
+
+
+def _retry_local_planes(patches, blocks, rows, rejected, bases, contact, offset):
+    """Try the second automatic candidate when a catalogue fit fails admission."""
+    for row in rows:
+        key = row.get("source_key")
+        if key not in rejected:
+            continue
+        affected = [block for block in blocks if key in block.plane_fallbacks]
+        if not affected:
+            continue
+        started = time.perf_counter()
+        fit, _ = affected[0].plane_fallbacks[key]
+        result = fit()
+        row["fit_seconds"] += time.perf_counter() - started
+        replacements = {}
+        try:
+            if not result.accepted:
+                raise ValueError("; ".join(result.diagnostics["rejection_reasons"]))
+            for block in affected:
+                _, transfer = block.plane_fallbacks[key]
+                candidate = [
+                    replace(
+                        patch,
+                        polygon=affinity.translate(patch.polygon, *-offset),
+                        origin=patch.origin - offset,
+                    )
+                    for patch in transfer(result.model)
+                ]
+                neighbors = [
+                    patch
+                    for patch in patches
+                    if patch.block_id == block.output and patch.source_key != key
+                ]
+                domains = {
+                    i: affinity.translate(patch.polygon, *-offset)
+                    for i, patch in enumerate(block.lod1_patches)
+                }
+                trial = node_interfaces(
+                    [*neighbors, *candidate], height_crossings=False, domains=domains
+                )
+                for source_key, failure in _terrain_rejections(trial, bases, contact):
+                    if source_key == key:
+                        raise ValueError(failure["reason"])
+                replacements[block.output] = trial
+        except (ValueError, RuntimeError, GEOSException) as exc:
+            rejected[key].append(dict(stage="plane_regions", reason=str(exc)))
+            continue
+        original_rejections = rejected.pop(key)
+        patches = [patch for patch in patches if patch.block_id not in replacements] + [
+            patch for trial in replacements.values() for patch in trial
+        ]
+        row.update(
+            shape=result.model.shape,
+            parameters=result.model.parameters.tolist(),
+            outcome="candidate_fit",
+            diagnostics=dict(
+                result.diagnostics,
+                method="plane_regions",
+                previous_attempts=[
+                    dict(
+                        method="catalogue",
+                        rejection_reasons=[
+                            item["reason"] for item in original_rejections
+                        ],
+                    )
+                ],
+            ),
+        )
+    return patches
+
+
+def admit_roofs(patches, blocks, rows, bases, *, contact=None, offset):
     """Select roofs with positive terrain clearance before shell meshing."""
-    from dataclasses import replace
-
-    from .roof_interfaces import RoofAssemblyError
-
     rejected = {}
     for row in rows:
         if row.get("diagnostics", {}).get("transfer_rejections"):
@@ -303,33 +459,12 @@ def admit_roofs(patches, blocks, rows, bases, *, contact=None):
                     reason="; ".join(row["diagnostics"]["transfer_rejections"]),
                 )
             )
-    if contact is None:
-        for patch in patches:
-            minimum = min(
-                float(np.min(patch.height(np.asarray(r.coords))))
-                for r in [patch.polygon.exterior, *patch.polygon.interiors]
-            )
-            if minimum <= bases[patch.block_id] + COINCIDENCE:
-                rejected.setdefault(patch.source_key, []).append(
-                    dict(
-                        block_id=patch.block_id,
-                        patch_id=patch.patch_id,
-                        minimum_roof_m=minimum,
-                        foundation_m=bases[patch.block_id],
-                        reason="transferred affine roof intersects its terrain foundation",
-                    )
-                )
-    else:
-        for failure in contact.clearances(patches).values():
-            if failure["clearance_m"] <= COINCIDENCE:
-                reason = (
-                    "roof meets or crosses the block minimum terrain elevation"
-                    if failure["reference"] == "block_minimum_dem"
-                    else "roof meets or crosses the exterior terrain"
-                )
-                rejected.setdefault(failure["source_key"], []).append(
-                    dict(failure, reason=reason)
-                )
+    for key, failure in _terrain_rejections(patches, bases, contact):
+        rejected.setdefault(key, []).append(failure)
+    if rejected:
+        patches = _retry_local_planes(
+            patches, blocks, rows, rejected, bases, contact, offset
+        )
     levels = {}
     for block in blocks:
         for patch in block.lod1_patches:

@@ -9,7 +9,6 @@ from shapely.ops import unary_union
 from ...common.progress import progress_range, report_progress
 from ...model import Field
 from ..cleaning.clean import clean_regions, cleaning_record, regions_from_cleaned_city
-from ..roofs import RoofFitOptions
 from .roof_coverage import local_roof_coverage
 from .roof_interfaces import RoofAssemblyError, node_interfaces
 from .roof_regions import source_roofs
@@ -40,13 +39,13 @@ def build_catalogue_surface(
     stage_audit,
     roof_options,
     compact_surface=None,
-    lod2_method="catalogue",
+    lod2_method="auto",
 ):
     # Import here to keep the common orchestration helpers independent of fitting.
     """Fit source roofs and assemble a validated joint terrain/building surface."""
     from ..geometry_builders import meshes as pipeline
 
-    options = RoofFitOptions() if roof_options is None else roof_options
+    options = roof_options
     audit = {} if stage_audit is None else stage_audit
     catalogue = dict(
         sources=[],
@@ -313,7 +312,7 @@ def _mesh_roof_blocks(
             bases = {p.block_id: base_z for p in local}
         row["stage"] = "roof_admission"
         clock = time.perf_counter()
-        local = admit_roofs(local, blocks, rows, bases, contact=contact)
+        local = admit_roofs(local, blocks, rows, bases, contact=contact, offset=offset)
         row["shared_subdivision"] = {}
         local = node_interfaces(local, audit=row["shared_subdivision"], canonical=True)
         timings["roof_admission"] = time.perf_counter() - clock
@@ -352,7 +351,7 @@ def _mesh_roof_blocks(
                 base_z=base_z,
                 block_bases=bases,
                 contact=contact,
-                allow_source_steps=lod2_method == "ransac",
+                allow_source_steps=lod2_method != "catalogue",
             )
         timings["shared_geometry_and_meshing"] = time.perf_counter() - clock
         # Transform only the completed mesh; shared geometry calculations stay local.
