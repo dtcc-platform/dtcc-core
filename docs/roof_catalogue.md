@@ -4,20 +4,21 @@
 source roofs from observations, transfers them to cleaned source cells, and
 builds roofs, exposed walls and terrain as one conforming surface. The default
 `lod="lod1"` keeps the existing LOD1 pipeline. `lod` requests the
-output representation; input footprints and observations need no LOD selection.
-`lod2_method="catalogue"` is the default LOD2 algorithm. Select
-`lod2_method="ransac"` to compare the existing RANSAC reconstructor through the
-same city surface meshing path.
+output representation. `lod2_method="auto"` first fits the expanded catalogue.
+If the catalogue fit cannot be admitted, DTCC assigns RANSAC planes to local
+roof regions and validates the result against reserved roof observations. A
+source with no acceptable fit uses its LOD1 height. Select
+`lod2_method="catalogue"` for the four standard templates or
+`lod2_method="ransac"` for the standalone RANSAC reconstructor.
 
 For a city model with individual closed building geometries, use
-`datasets.city(bounds=bounds, lod="lod2")`. It uses the same catalogue fitter;
-`lod2_method="ransac"` selects RANSAC. The dataset still defaults to LOD1.
-`city.build_lod2_buildings()` and `builder.build_lod2_buildings(buildings)` also
-default to catalogue reconstruction. Individual city-model shells retain the
-original footprints, without joint cleaning or terrain attachment. Rejected
-fits remain LOD1, including footprints with holes unsupported by this shell
-builder. Catalogue outcomes are stored in `building.attributes["roof_reconstruction"]`.
-CityJSON export retains both the reconstructed LOD2 and fallback LOD1 geometries.
+`datasets.city(bounds=bounds, lod="lod2")`. The dataset defaults to LOD1.
+`city.build_lod2_buildings()` and `builder.build_lod2_buildings(buildings)`
+use the same automatic roof selection and keep each building's original
+footprint. The builder closes the candidate at its foundation and validates
+the shell before accepting it. Reconstruction diagnostics are stored in
+`building.attributes["roof_reconstruction"]`. CityJSON export retains the
+reconstructed LOD2 and fallback LOD1 geometries.
 
 To mesh supplied CityJSON geometry, use
 `city.flatten_geometry(GeometryType.LOD2).mesh()`. This triangulates the existing
@@ -28,7 +29,7 @@ boundary. See `demos/build_cityjson_surface_mesh.py`.
 from dtcc_core import builder
 from dtcc_core.builder.roofs import RoofFitOptions, supported_shapes
 
-print(supported_shapes())  # ('flat', 'shed', 'gable', 'hip')
+print(supported_shapes())
 audit = {}
 mesh = builder.build_city_surface_mesh(
     city,
@@ -40,9 +41,9 @@ mesh = builder.build_city_surface_mesh(
 
 `city.build_surface_mesh` accepts the same reconstruction options. `lod2_method`
 and the fitting/meshing options are keyword-only. `roof_options=None`
-uses the defaults below. Unknown methods or shape keys fail immediately.
-Passing catalogue fit options with LOD1 or RANSAC is an error.
-Both methods support `isolated=True` and `isolated=False`. Joint cleaning builds
+uses the expanded catalogue in automatic mode. Passing catalogue fit options
+with LOD1 or standalone RANSAC is an error. All methods support
+`isolated=True` and `isolated=False`. Joint cleaning builds
 one conforming terrain/building surface. Isolation cleans buildings independently,
 meshes each fitted skin down to its lowest supporting terrain level, and combines
 it with a separate terrain mesh. Buildings may overlap; their vertices are never
@@ -72,11 +73,12 @@ compatible-Mesher release gate. These controls do not change roof fitting.
 
 ```python
 lod1 = city.build_surface_mesh(lod="lod1")
-catalogue = city.build_surface_mesh(lod="lod2")
+automatic = city.build_surface_mesh(lod="lod2")
+catalogue = city.build_surface_mesh(lod="lod2", lod2_method="catalogue")
 ransac = city.build_surface_mesh(lod="lod2", lod2_method="ransac")
 ```
 
-Both LOD2 methods use the source-specific observations, cleaned cells, shared
+City LOD2 methods use the source-specific observations, cleaned cells, shared
 interfaces, compact mesher and stage contracts. RANSAC uses the shared
 building reconstructor. Its planar roof domains retain their fitted
 planes and interior ownership. On cleaned footprint fringes, internal domain
@@ -85,7 +87,7 @@ original roof domain. This is a geometric extrapolation, not additional evidence
 Stepped roofs retain distinct domain heights. Unsupported fits use explicit LOD1
 models; invalid transfer is rejected during roof admission. Assembly errors raise
 without flattening admitted roofs.
-The `roof_catalogue` diagnostics contain fitting and meshing results for both
+The `roof_catalogue` diagnostics contain fitting and meshing results for all
 methods. The audit fields `requested_lod` and `lod2_method` identify the request.
 
 RANSAC least-squares plane refinement uses centered coordinates, so dense
@@ -137,6 +139,9 @@ and plane conversion.
 | `shed` | One inclined plane | Reference elevation and two slope components, 3 |
 | `gable` | Symmetric sides, centred ridge in an oriented bounding rectangle | Orientation, eave elevation, pitch, 3 |
 | `hip` | Common rectangle eave elevation, symmetric opposing faces | Orientation, eave elevation, side pitch, end pitch, 4 |
+| `asymmetric_gable` | Common eave elevation with independently pitched sides | Orientation, eave elevation, two pitches, 4 |
+| `gambrel` | Gable with two pitches on each side | Orientation, eave elevation, upper pitch, pitch increase, break fraction, 5 |
+| `mansard` | Hip with two pitches on each side | Orientation, eave elevation, upper pitch, pitch increase, break fraction, 5 |
 
 Elevations are in metres in the input vertical reference system. Slopes/pitches
 are rise/run. Orientations are radians counterclockwise from the projected x
@@ -150,9 +155,12 @@ holes and disconnected pieces. On an irregular outline, this can give nonlevel
 eaves. Rectangularity below 0.85 produces an applicability warning for these
 families. This warning is distinct from residual or support rejection.
 
-Asymmetric gables, mansards, gambrels, dormers, overhangs, curved roofs and
-compound-roof decomposition are outside this catalogue. A successful optimizer
-or complete footprint coverage alone does not establish a supported fit.
+For compound roofs, the automatic fallback finds planes from spatially sampled
+returns. Neighbouring cells are encouraged to share a plane where their heights
+agree. The resulting regions use the same planar face and wall assembly as
+catalogue fits. Boundaries between regions can form continuous ridges or
+vertical steps. The fit is admitted only if it meets the roof error and
+ground-clearance thresholds.
 
 ## Evidence and fitting
 
@@ -187,7 +195,7 @@ enter the production fitter.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `shapes` | all four registry keys | Ordered candidate families |
+| `shapes` | `flat`, `shed`, `gable`, `hip` in explicit `RoofFitOptions()` | Ordered candidate families |
 | `min_points` | 12 | Minimum number of source observations |
 | `median_error` | 0.35 m | Maximum training median absolute error |
 | `p90_error` | 1.5 m | Maximum training 90th percentile absolute error |
@@ -207,7 +215,7 @@ JSON-ready fitting diagnostics. `model.patches(target)` returns polygons with
 holes, affine coefficients and source/patch/block identifiers. No fitted
 callables or pickled models are stored on Buildings.
 
-Both methods use the [shared LOD2 pipeline](lod2_pipeline.md). Source-labelled
+City meshes use the [shared LOD2 pipeline](lod2_pipeline.md). Source-labelled
 cleaned regions, terrain attachment, candidate roof admission, common 3D face
 boundaries, generic triangulation and bounded refinement have distinct contracts.
 Cleaned outlines are authoritative. Roof ridges, steps and affine height crossings
@@ -233,10 +241,10 @@ Rejected individual fits use the source's declared grouped LOD1 level. This is
 different from an accepted `flat` candidate estimated from observations. Candidate
 transfer is validated against its cleaned domain. Admission checks all patches
 against the minimum DEM elevation of their block and checks exterior seams against
-the piecewise-linear terrain profile. Inadmissible candidates select
-the declared flat source roof before shared-face construction and record the
-reason. Assembly raises a geometry error if the declared roof also touches or
-crosses the terrain.
+the piecewise-linear terrain profile. In automatic mode, a catalogue fit that
+fails this check gives local planes a chance. If no fit is admitted, the source
+uses its declared flat roof before shared-face construction. Assembly raises a
+geometry error if the declared roof also touches or crosses the terrain.
 
 Accepted roofs cannot change because triangulation or assembly fails. There is
 one assembly attempt, no whole-block flat retry and no alternate recovery chain.
@@ -266,8 +274,8 @@ volume = dtcc.datasets.city_volume_mesh(bounds=bounds, lod="lod2")
 ```
 
 All city surface and volume entry points default to `lod="lod1"`.
-LOD2 volume meshing calls the joint surface builder directly, with catalogue
-reconstruction by default and `lod2_method="ransac"` available. Fitting,
+LOD2 volume meshing calls the joint surface builder directly and uses the
+same automatic reconstruction default and method selection. Fitting,
 footprint cleaning, source fallbacks, shared-edge discretization and compact
 roof/wall triangulation are identical. `roof_options` and `compact_surface`
 are available on the builder and City volume methods.

@@ -29,13 +29,13 @@ class CityArgs(DatasetBaseArgs):
     lod: Literal["lod1", "lod2"] = Field(
         "lod1", description="Requested output level of detail"
     )
-    lod2_method: Literal["catalogue", "ransac"] = Field(
-        "catalogue", description="Roof reconstruction method for LOD2 buildings"
+    lod2_method: Literal["auto", "catalogue", "ransac"] = Field(
+        "auto", description="Roof reconstruction method for LOD2 buildings"
     )
 
     @model_validator(mode="after")
     def validate_lod_method(self):
-        if self.lod == "lod1" and self.lod2_method != "catalogue":
+        if self.lod == "lod1" and self.lod2_method == "ransac":
             raise ValueError("lod2_method='ransac' requires lod='lod2'")
         return self
 
@@ -130,8 +130,8 @@ class CityDataset(DatasetDescriptor):
             "heading": "What you are seeing",
             "body": (
                 "The result is a city container with terrain and buildings at "
-                "the requested output LOD. LOD2 uses catalogue roofs by default; "
-                "RANSAC is selectable. Rejected fits retain LOD1 fallback geometry."
+                "the requested output LOD. LOD2 tries catalogue roofs and then locally "
+                "fitted roof planes. Rejected fits retain LOD1 fallback geometry."
             ),
         },
         {

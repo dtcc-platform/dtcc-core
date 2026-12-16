@@ -97,6 +97,50 @@ def building(footprint, roof, *, observations=True):
     return value
 
 
+def test_automatic_catalogue_rejected_by_terrain_tries_local_planes():
+    footprint = box(0, 0, 20, 7)
+    source = building(footprint, model("flat", [8.6], footprint), observations=False)
+    xy = np.random.default_rng(42).uniform([0, 0], [20, 7], size=(3600, 2))
+    z = 8.0 + 0.12 * abs(xy[:, 0] - 10.0)
+    source.add_geometry(PointCloud(points=np.c_[xy, z]), GeometryType.POINT_CLOUD)
+    audit = {}
+    builder.build_city_surface_mesh(
+        city_of([source], slope=13.7), lod="lod2", stage_audit=audit
+    )
+    row = audit["roof_catalogue"]["sources"][0]
+    assert row["outcome"] == "accepted_fit"
+    assert row["shape"] == "plane_regions"
+    assert row["diagnostics"]["previous_attempts"] == [
+        dict(
+            method="catalogue",
+            rejection_reasons=["roof meets or crosses the exterior terrain"],
+        )
+    ]
+
+
+def test_local_plane_grid_respects_cell_limit_on_narrow_footprint():
+    from dtcc_core.builder.roofs.segmented import MAX_GRID_CELLS, _grid
+
+    cells, _, _ = _grid(box(0, 0, 500_000, 1))
+    assert 0 < cells.sum() <= cells.size <= MAX_GRID_CELLS
+
+
+def test_local_plane_vectorization_supports_older_geos(monkeypatch):
+    import shapely
+    from affine import Affine
+
+    from dtcc_core.builder.roofs.segmented import _vector_domains
+
+    def unsupported(*args, **kwargs):
+        raise shapely.errors.UnsupportedGEOSVersionError("Requires GEOS 3.12")
+
+    monkeypatch.setattr(shapely, "geos_version", (3, 11, 0))
+    monkeypatch.setattr(shapely, "coverage_is_valid", unsupported, raising=False)
+    monkeypatch.setattr(shapely, "coverage_simplify", unsupported, raising=False)
+    domains = _vector_domains(np.array([[0, 1]], dtype=np.int16), Affine.identity(), 1)
+    assert sorted(owner for _, owner in domains) == [0, 1]
+
+
 def assemble(
     patches, backend="dtcc_mesher", *, separate=False, slope=0.0, min_wall_strip=0.5
 ):
@@ -146,7 +190,15 @@ def assemble(
 
 
 def test_registry_and_invalid_options():
-    assert supported_shapes() == ("flat", "shed", "gable", "hip")
+    assert supported_shapes() == (
+        "flat",
+        "shed",
+        "gable",
+        "hip",
+        "asymmetric_gable",
+        "gambrel",
+        "mansard",
+    )
     for options in [
         dict(shapes=("pyramid",)),
         dict(shapes=()),

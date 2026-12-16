@@ -4,15 +4,18 @@ import importlib
 
 import numpy as np
 import pytest
+from shapely import contains_xy
 from shapely.geometry import box
 
 from dtcc_core import builder
+from dtcc_core.builder.geometry_builders.lod2 import is_watertight
 from dtcc_core.builder.meshing.roof_validation import validate_partition
+from dtcc_core.builder.meshing.tetgen import is_tetgen_available
 from dtcc_core.builder.roofs.ransac import RansacRoofModel, fit_ransac
-from dtcc_core.model import GeometryType
+from dtcc_core.model import GeometryType, PointCloud
 
 from .test_compact_integration import sample
-from .test_roof_catalogue import building, model
+from .test_roof_catalogue import building, city_of, model
 
 
 def arrays(mesh):
@@ -20,11 +23,11 @@ def arrays(mesh):
 
 
 @pytest.mark.parametrize("entry", ["city", "builder"])
-def test_lod2_defaults_to_catalogue_and_matches_explicit_method(entry):
+def test_lod2_defaults_to_auto_and_matches_explicit_method(entry):
     results = []
     for kwargs in (
         {"lod": "lod2"},
-        {"lod": GeometryType.LOD2, "lod2_method": "catalogue"},
+        {"lod": GeometryType.LOD2, "lod2_method": "auto"},
     ):
         city = sample()
         audit = {}
@@ -36,10 +39,82 @@ def test_lod2_defaults_to_catalogue_and_matches_explicit_method(entry):
         mesh = call(
             **kwargs, mesher="dtcc_mesher", stage_audit=audit, report_mesh_quality=False
         )
-        assert audit["requested_lod"] == "lod2" and audit["lod2_method"] == "catalogue"
+        assert audit["requested_lod"] == "lod2" and audit["lod2_method"] == "auto"
         assert audit["roof_catalogue"]["retained_nonflat_fits"] == 1
         results.append(arrays(mesh))
     assert all(np.array_equal(a, b) for a, b in zip(*results))
+
+
+def _stepped_source(courtyard=False):
+    polygon = box(0, 0, 20, 7)
+    if courtyard:
+        polygon = polygon.difference(box(2, 2, 4, 4))
+    source = building(polygon, model("flat", [10.0], polygon), observations=False)
+    xy = np.random.default_rng(42).uniform([0, 0], [20, 7], size=(3500, 2))
+    xy = xy[contains_xy(polygon, xy[:, 0], xy[:, 1])]
+    z = np.where(xy[:, 0] < 10, 5 + 0.3 * xy[:, 0], 15 - 0.2 * xy[:, 0])
+    source.add_geometry(PointCloud(points=np.c_[xy, z]), GeometryType.POINT_CLOUD)
+    return source
+
+
+def test_auto_accepts_expanded_catalogue_before_fitting_planes(monkeypatch):
+    from dtcc_core.builder.roofs import segmented
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Plane fitting ran after a catalogue roof was accepted")
+
+    monkeypatch.setattr(segmented, "fit_plane_regions", unexpected)
+    polygon = box(-10, -5, 10, 5)
+    source = building(polygon, model("asymmetric_gable", [0, 8, 0.85, 0.24], polygon))
+    builder.build_lod2_buildings([source])
+    audit = source.attributes["roof_reconstruction"]
+    assert audit["method"] == "catalogue" and audit["shape"] == "asymmetric_gable"
+    assert is_watertight(source.lod2, tolerance=1e-7)
+
+
+@pytest.mark.parametrize("courtyard", [False, True])
+def test_auto_fits_stepped_roof_as_closed_building(courtyard):
+    source = _stepped_source(courtyard)
+    builder.build_lod2_buildings([source])
+    audit = source.attributes["roof_reconstruction"]
+    assert audit["method"] == "plane_regions"
+    assert audit["diagnostics"]["previous_attempts"][0]["method"] == "catalogue"
+    assert is_watertight(source.lod2, tolerance=1e-7)
+
+
+@pytest.mark.parametrize("isolated", [False, True])
+def test_auto_retains_local_planes_through_city_meshing(isolated):
+    audit = {}
+    mesh = city_of([_stepped_source()]).build_surface_mesh(
+        lod="lod2",
+        isolated=isolated,
+        stage_audit=audit,
+        report_mesh_quality=False,
+    )
+    roof = audit["roof_catalogue"]
+    assert len(mesh.faces) > 0
+    assert roof["sources"][0]["diagnostics"]["method"] == "plane_regions"
+    assert roof["sources"][0]["final_outcome"] == "retained_fit"
+    assert not roof["block_fallbacks"]
+
+
+@pytest.mark.skipif(not is_tetgen_available(), reason="TetGen is not installed")
+def test_auto_stepped_roof_survives_volume_meshing():
+    audit = {}
+    volume = builder.build_city_volume_mesh(
+        city_of([_stepped_source()]),
+        lod="lod2",
+        max_mesh_size=6.0,
+        domain_height=35.0,
+        stage_audit=audit,
+        report_mesh_quality=False,
+    )
+    assert len(volume.cells) > 0
+    assert (
+        audit["roof_catalogue"]["sources"][0]["diagnostics"]["method"]
+        == "plane_regions"
+    )
+    assert audit["roof_catalogue"]["sources"][0]["final_outcome"] == "retained_fit"
 
 
 def test_output_lod1_matches_default_flat_mesh():

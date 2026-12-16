@@ -69,7 +69,7 @@ def test_city_volume_mesh_default_build_returns_volume_mesh(
     mock_build_city_volume_mesh.assert_called_once_with(
         city,
         lod="lod1",
-        lod2_method="catalogue",
+        lod2_method="auto",
         max_mesh_size=25.0,
         top_cap_max_mesh_size=None,
         domain_height=80.0,
