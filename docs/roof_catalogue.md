@@ -157,9 +157,10 @@ families. This warning is distinct from residual or support rejection.
 
 For compound roofs, the automatic fallback finds planes from spatially sampled
 returns. Neighbouring cells are encouraged to share a plane where their heights
-agree. The resulting regions use the same planar face and wall assembly as
-catalogue fits. Boundaries between regions can form continuous ridges or
-vertical steps. The fit is admitted only if it meets the roof error and
+agree. Shallow regions can share a flat level when their fitted heights support
+it. Consistent height jumps in the observations keep neighbouring levels
+separate. The resulting regions use the same planar face and wall assembly as
+catalogue fits. The fit is admitted only if it meets the roof error and
 ground-clearance thresholds.
 
 ## Evidence and fitting

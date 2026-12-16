@@ -82,6 +82,34 @@ def test_auto_fits_stepped_roof_as_closed_building(courtyard):
     assert is_watertight(source.lod2, tolerance=1e-7)
 
 
+def test_auto_consolidates_shallow_roof_regions_and_preserves_a_raised_level():
+    polygon = box(0, 0, 48, 20)
+    source = building(polygon, model("flat", [8.0], polygon), observations=False)
+    rng = np.random.default_rng(42)
+    xy = rng.uniform([0, 0], [48, 20], size=(4800, 2))
+    zones = np.searchsorted([10, 20, 30, 40], xy[:, 0])
+    z = np.array([8.0, 8.25, 8.5, 8.1, 11.5])[zones]
+    source.add_geometry(
+        PointCloud(points=np.c_[xy, z + rng.normal(0, 0.025, len(z))]),
+        GeometryType.POINT_CLOUD,
+    )
+
+    builder.build_lod2_buildings([source])
+
+    audit = source.attributes["roof_reconstruction"]
+    assert audit["method"] == "plane_regions"
+    assert audit["diagnostics"]["planes"] == 2
+    assert is_watertight(source.lod2, tolerance=1e-7)
+    triangles = np.array([surface.vertices for surface in source.lod2.surfaces])
+    normals = np.cross(
+        triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0]
+    )
+    roof_heights = triangles[normals[:, 2] > 1e-8, :, 2].mean(axis=1)
+    assert np.count_nonzero(roof_heights > 11.0) > 0
+    main_heights = roof_heights[roof_heights < 10.0]
+    assert len(main_heights) > 0 and np.ptp(main_heights) < 0.15
+
+
 @pytest.mark.parametrize("isolated", [False, True])
 def test_auto_retains_local_planes_through_city_meshing(isolated):
     audit = {}

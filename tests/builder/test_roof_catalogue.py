@@ -125,6 +125,42 @@ def test_local_plane_grid_respects_cell_limit_on_narrow_footprint():
     assert 0 < cells.sum() <= cells.size <= MAX_GRID_CELLS
 
 
+def test_local_plane_consolidation_keeps_a_measured_step():
+    from dtcc_core.builder.roofs.segmented import _merge_close_levels
+
+    labels = np.zeros((12, 12), dtype=int)
+    labels[:, 6:] = 1
+    labels[:3, 4:7] = 2
+    occupied = np.ones_like(labels, dtype=bool)
+    planes = np.array([[0, 0, 8.0], [0, 0, 8.9], [0, 0, 8.45]])
+    yy, xx = np.indices(labels.shape)
+    sites = np.column_stack((xx.ravel(), yy.ravel()))
+    heights = planes[labels.ravel(), 2]
+
+    merged = _merge_close_levels(planes, labels, sites, heights, occupied, 0.6)
+
+    assert len(merged) == 2
+    assert merged[labels[6, 3], 2] == pytest.approx(8.0)
+    assert merged[labels[6, 9], 2] == pytest.approx(8.9)
+
+
+def test_local_plane_consolidation_keeps_relief_on_a_gentle_slope():
+    from dtcc_core.builder.roofs.segmented import _merge_close_levels
+
+    labels = np.zeros((8, 24), dtype=int)
+    labels[4:, 8:16] = 1
+    occupied = np.ones_like(labels, dtype=bool)
+    planes = np.array([[0.036, 0, 8.0], [0, 0, 8.4]])
+    yy, xx = np.indices(labels.shape)
+    sites = np.column_stack((xx.ravel(), yy.ravel()))
+    assigned = planes[labels.ravel()]
+    heights = (sites * assigned[:, :2]).sum(axis=1) + assigned[:, 2]
+
+    merged = _merge_close_levels(planes, labels, sites, heights, occupied, 0.6)
+
+    np.testing.assert_array_equal(merged[labels[0, 0]], planes[0])
+
+
 def test_local_plane_vectorization_supports_older_geos(monkeypatch):
     import shapely
     from affine import Affine

@@ -17,6 +17,7 @@ from .types import RoofFitResult, RoofModel, RoofPatch
 MAX_GRID_CELLS = 65_536
 MAX_PLANES = 24
 MAX_DOMAINS = 200
+NEAR_FLAT_SLOPE = np.tan(np.deg2rad(3))
 
 
 @dataclass
@@ -134,6 +135,80 @@ def _assign_labels(cost, heights, occupied):
     return labels
 
 
+def _observed_steps(labels, heights, occupied, tolerance):
+    """Find plane pairs separated by a consistent measured height jump."""
+    z = np.full(labels.shape, np.nan)
+    z[occupied] = heights
+    pairs, differences = [], []
+    for owners, levels in ((labels, z), (labels.T, z.T)):
+        left, right = owners[:, :-1], owners[:, 1:]
+        boundary = (left >= 0) & (right >= 0) & (left != right)
+        a, b = left[boundary], right[boundary]
+        dz = (levels[:, 1:] - levels[:, :-1])[boundary]
+        pairs.append(np.column_stack((np.minimum(a, b), np.maximum(a, b))))
+        differences.append(np.where(a < b, dz, -dz))
+    pairs = np.concatenate(pairs)
+    differences = np.concatenate(differences)
+    steps = set()
+    for a, b in np.unique(pairs, axis=0):
+        jump = differences[(pairs[:, 0] == a) & (pairs[:, 1] == b)]
+        if len(jump) >= 4:
+            low, high = np.quantile(jump, [0.2, 0.8])
+            if low > tolerance or high < -tolerance:
+                steps.add((a, b))
+    return steps
+
+
+def _merge_close_levels(planes, labels, sites, heights, occupied, tolerance):
+    """Consolidate shallow regions into coherent levels within height tolerance."""
+    owners = labels[occupied]
+    regions = {}
+    for i, plane in enumerate(planes):
+        if np.linalg.norm(plane[:2]) > NEAR_FLAT_SLOPE:
+            continue
+        xy = sites[owners == i]
+        if not len(xy):
+            continue
+        z = xy @ plane[:2] + plane[2]
+        low, center, high = np.quantile(z, [0.1, 0.5, 0.9])
+        if high - low <= tolerance:
+            regions[i] = low, center, high, z
+
+    steps = (
+        _observed_steps(labels, heights, occupied, tolerance)
+        if len(regions) > 1
+        else set()
+    )
+    merged = planes.copy()
+    mapping = np.arange(len(planes))
+    while len(regions) > 1:
+        groups = []
+        for i, (_, center, _, _) in regions.items():
+            group = [i]
+            for other, (low, _, high, _) in regions.items():
+                if other == i or low < center - tolerance or high > center + tolerance:
+                    continue
+                if not any(tuple(sorted((other, member))) in steps for member in group):
+                    group.append(other)
+            groups.append(group)
+
+        # A common elevation needs direct support from every contributing plane.
+        group = max(groups, key=lambda group: sum(len(regions[i][3]) for i in group))
+        anchor = group[0]
+        if len(group) > 1:
+            low = max(regions[i][2] - tolerance for i in group)
+            high = min(regions[i][0] + tolerance for i in group)
+            z = np.concatenate([regions[i][3] for i in group])
+            merged[anchor] = [0.0, 0.0, np.clip(np.median(z), low, high)]
+            mapping[group] = anchor
+        for i in group:
+            del regions[i]
+
+    kept, remap = np.unique(mapping[owners], return_inverse=True)
+    labels[occupied] = remap
+    return merged[kept]
+
+
 def _merge_islands(labels, occupied, minimum_cells):
     for label in np.unique(labels[occupied]):
         islands, count = ndimage.label(labels == label)
@@ -168,7 +243,7 @@ def _vector_domains(labels, transform, pixel):
     return tuple(zip(domains, owners, strict=True))
 
 
-def _plane_domains(points, footprint):
+def _plane_domains(points, footprint, level_tolerance):
     from ..geometry_builders.lod2 import _ransac_planes
 
     occupied, transform, pixel = _grid(footprint)
@@ -187,6 +262,9 @@ def _plane_domains(points, footprint):
     sites = np.column_stack(transform * (columns + 0.5, rows + 0.5))
     cost, heights = _plane_cost(samples, sites, planes)
     labels = _assign_labels(cost, heights, occupied)
+    planes = _merge_close_levels(
+        planes, labels, sites, heights, occupied, level_tolerance
+    )
     _merge_islands(
         labels, occupied, max(3, np.clip(footprint.area / 650, 2, 12) / pixel**2)
     )
@@ -225,7 +303,9 @@ def fit_plane_regions(footprint, points, ground, *, source_key, options):
     test = np.arange(len(points)) % 5 == 0
     shifted = np.c_[points[:, :2] - origin, points[:, 2]]
     try:
-        planes, domains = _plane_domains(shifted[~test], local)
+        planes, domains = _plane_domains(
+            shifted[~test], local, min(options.face_inlier_distance, 0.6)
+        )
     except (ValueError, shapely.GEOSException) as exc:
         diagnostics["rejection_reasons"].append(str(exc))
         return RoofFitResult(None, diagnostics)
