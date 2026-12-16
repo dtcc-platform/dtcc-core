@@ -63,7 +63,7 @@ def test_auto_accepts_expanded_catalogue_before_fitting_planes(monkeypatch):
     def unexpected(*args, **kwargs):
         pytest.fail("Plane fitting ran after a catalogue roof was accepted")
 
-    monkeypatch.setattr(segmented, "fit_plane_regions", unexpected)
+    monkeypatch.setattr(segmented, "plane_region_candidates", unexpected)
     polygon = box(-10, -5, 10, 5)
     source = building(polygon, model("asymmetric_gable", [0, 8, 0.85, 0.24], polygon))
     builder.build_lod2_buildings([source])
@@ -88,22 +88,20 @@ def test_auto_retries_grid_outlines_when_continuous_outlines_fail_admission(
     from dtcc_core.builder.roofs import segmented
     from dtcc_core.builder.roofs.automatic import fit_automatic
 
-    original = segmented.fit_plane_regions
+    original = segmented._vector_domains
     attempts = []
 
-    def fit(*args, refine_outlines=False, **kwargs):
-        attempts.append(refine_outlines)
-        result = original(*args, **kwargs)
-        assert result.accepted
-        result.diagnostics["outline_refined"] = refine_outlines
-        return result
+    def vectorize(labels, transform, **kwargs):
+        return original(labels, transform)
 
     def admit(model):
-        if model.diagnostics.get("outline_refined"):
+        refined = model.diagnostics.get("outline_refined")
+        attempts.append(refined)
+        if refined:
             raise ValueError("Invalid continuous outline")
         return model.patches(footprint)
 
-    monkeypatch.setattr(segmented, "fit_plane_regions", fit)
+    monkeypatch.setattr(segmented, "_vector_domains", vectorize)
     source = _stepped_source()
     footprint = source.lod0.to_polygon(simplify=0)
     result, patches = fit_automatic(

@@ -9,16 +9,14 @@ from .types import RoofFitOptions, RoofFitResult
 
 
 def _automatic_fits(footprint, points, ground, *, source_key, options):
-    from .segmented import fit_plane_regions
+    from .segmented import plane_region_candidates
 
     settings = dict(source_key=source_key, options=options)
     yield "catalogue", fit_roof(footprint, points, ground, **settings)
-    result = fit_plane_regions(
-        footprint, points, ground, refine_outlines=True, **settings
-    )
-    yield "plane_regions", result
-    if result.diagnostics.get("outline_refined"):
-        yield "plane_regions", fit_plane_regions(footprint, points, ground, **settings)
+    for result in plane_region_candidates(
+        footprint, points, ground, regularize=True, **settings
+    ):
+        yield "plane_regions", result
 
 
 def fit_automatic(footprint, points, ground, *, source_key, admit, options=None):

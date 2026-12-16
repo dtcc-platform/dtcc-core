@@ -211,15 +211,32 @@ def _merge_close_levels(planes, labels, sites, heights, occupied, tolerance):
     return merged[kept]
 
 
-def _merge_islands(labels, occupied, minimum_cells):
+def _merge_islands(labels, occupied, minimum_cells, *, preserve=None):
     for label in np.unique(labels[occupied]):
         islands, count = ndimage.label(labels == label)
         sizes = np.bincount(islands.ravel(), minlength=count + 1)
         for island in np.flatnonzero(sizes[1:] < minimum_cells) + 1:
             region = islands == island
-            neighbours = labels[ndimage.binary_dilation(region) & ~region & occupied]
-            if len(neighbours):
-                labels[region] = np.bincount(neighbours).argmax()
+            adjacent = ndimage.binary_dilation(region) & ~region & occupied
+            if preserve is not None and preserve(region, adjacent, sizes[island]):
+                continue
+            if adjacent.any():
+                labels[region] = np.bincount(labels[adjacent]).argmax()
+
+
+def _regularize_details(labels, occupied, heights, minimum_cells, feature_cells):
+    """Absorb minor inserts while keeping small tiers with a measured height gap."""
+    observed = np.full(labels.shape, np.nan)
+    observed[occupied] = heights
+
+    def preserve_tier(region, adjacent, size):
+        if size < minimum_cells or np.count_nonzero(adjacent) < 3:
+            return False
+        low, high = np.quantile(observed[region], [0.2, 0.8])
+        adjacent_low, adjacent_high = np.quantile(observed[adjacent], [0.2, 0.8])
+        return max(low - adjacent_high, adjacent_low - high) >= 1.2
+
+    _merge_islands(labels, occupied, feature_cells, preserve=preserve_tier)
 
 
 def _vector_domains(labels, transform, *, refine_outlines=False):
@@ -264,7 +281,7 @@ def _vector_domains(labels, transform, *, refine_outlines=False):
     return tuple(zip(domains, owners, strict=True))
 
 
-def _plane_domains(points, footprint, level_tolerance, refine_outlines):
+def _fit_plane_grid(points, footprint, level_tolerance):
     from ..geometry_builders.lod2 import _ransac_planes
 
     occupied, transform, pixel = _grid(footprint)
@@ -286,26 +303,13 @@ def _plane_domains(points, footprint, level_tolerance, refine_outlines):
     planes = _merge_close_levels(
         planes, labels, sites, heights, occupied, level_tolerance
     )
-    _merge_islands(
-        labels, occupied, max(3, np.clip(footprint.area / 650, 2, 12) / pixel**2)
-    )
-    # Extend ownership only through the unobserved margin. Each fitted plane
-    # stays fixed when its domain is clipped to a cleaned footprint.
-    near = ndimage.distance_transform_edt(
-        ~occupied, return_distances=False, return_indices=True
-    )
-    extended = labels[tuple(near)]
-    if refine_outlines:
-        domains = _vector_domains(extended, transform, refine_outlines=True)
-        if domains is not None:
-            return planes, domains, True
-    return planes, _vector_domains(extended, transform), False
+    return planes, labels, occupied, heights, transform
 
 
-def fit_plane_regions(
-    footprint, points, ground, *, source_key, options, refine_outlines=False
+def plane_region_candidates(
+    footprint, points, ground, *, source_key, options, regularize=False
 ):
-    """Fit several locally supported plane regions and validate unused returns."""
+    """Yield supported plane fits, preferring simpler regions and outlines."""
     diagnostics = dict(accepted=False, rejection_reasons=[])
     points = np.asarray(points, dtype=float)
     if (
@@ -319,34 +323,115 @@ def fit_plane_regions(
         diagnostics["rejection_reasons"].append(
             "Invalid footprint, roof observations or foundation"
         )
-        return RoofFitResult(None, diagnostics)
+        yield RoofFitResult(None, diagnostics)
+        return
     points = points[np.isfinite(points).all(axis=1)]
     points = points[shapely.intersects_xy(footprint, points[:, 0], points[:, 1])]
     if len(points) < max(36, options.min_points):
         diagnostics["rejection_reasons"].append("Sparse local-plane observations")
-        return RoofFitResult(None, diagnostics)
+        yield RoofFitResult(None, diagnostics)
+        return
     origin = np.floor(footprint.bounds[:2])
     local = affinity.translate(footprint, *-origin)
     test = np.arange(len(points)) % 5 == 0
     shifted = np.c_[points[:, :2] - origin, points[:, 2]]
     try:
-        planes, domains, refined = _plane_domains(
-            shifted[~test],
-            local,
-            min(options.face_inlier_distance, 0.6),
-            refine_outlines,
+        planes, labels, occupied, heights, transform = _fit_plane_grid(
+            shifted[~test], local, min(options.face_inlier_distance, 0.6)
         )
     except (ValueError, shapely.GEOSException) as exc:
         diagnostics["rejection_reasons"].append(str(exc))
-        return RoofFitResult(None, diagnostics)
-    diagnostics["outline_refined"] = refined
+        yield RoofFitResult(None, diagnostics)
+        return
+
+    pixel = transform.a
+    minimum_cells = max(3, np.clip(footprint.area / 650, 2, 12) / pixel**2)
+    near = ndimage.distance_transform_edt(
+        ~occupied, return_distances=False, return_indices=True
+    )
+
+    def evaluate(regions, *, refine_outlines):
+        # Extend labels to the cleaning fringe, then validate the source roof.
+        extended = regions[tuple(near)]
+        refined = False
+        try:
+            domains = None
+            if refine_outlines:
+                domains = _vector_domains(extended, transform, refine_outlines=True)
+                refined = domains is not None
+            if domains is None:
+                domains = _vector_domains(extended, transform)
+            return _validate_model(
+                footprint,
+                planes,
+                domains,
+                origin,
+                points[test],
+                ground,
+                source_key,
+                options,
+                refined,
+            )
+        except (ValueError, shapely.GEOSException) as exc:
+            return RoofFitResult(
+                None,
+                dict(
+                    accepted=False,
+                    outline_refined=refined,
+                    rejection_reasons=[str(exc)],
+                ),
+            )
+
+    detailed = labels.copy()
+    _merge_islands(detailed, occupied, minimum_cells)
+    detail_fit = evaluate(detailed, refine_outlines=regularize)
+    if regularize:
+        simple = labels.copy()
+        feature_cells = max(
+            minimum_cells, np.clip(footprint.area / 160, 4, 48) / pixel**2
+        )
+        _regularize_details(simple, occupied, heights, minimum_cells, feature_cells)
+        if not np.array_equal(simple, detailed):
+            simple_fit = evaluate(simple, refine_outlines=True)
+            coarse, fine = simple_fit.diagnostics, detail_fit.diagnostics
+            if simple_fit.accepted and (
+                not detail_fit.accepted
+                or (
+                    coarse["domains"] < fine["domains"]
+                    and coarse["validation_median_error"]
+                    <= fine["validation_median_error"] + 0.05
+                    and coarse["validation_p90_error"]
+                    <= fine["validation_p90_error"] + 0.15
+                )
+            ):
+                coarse["details_regularized"] = True
+                yield simple_fit
+
+    yield detail_fit
+    if detail_fit.diagnostics.get("outline_refined"):
+        yield evaluate(detailed, refine_outlines=False)
+
+
+def fit_plane_regions(footprint, points, ground, *, source_key, options):
+    """Fit locally supported planes with grid-derived outlines."""
+    return next(
+        plane_region_candidates(
+            footprint, points, ground, source_key=source_key, options=options
+        )
+    )
+
+
+def _validate_model(
+    footprint, planes, domains, origin, held_out, ground, source_key, options, refined
+):
+    diagnostics = dict(accepted=False, rejection_reasons=[], outline_refined=refined)
     world = tuple(
         (affinity.translate(domain, *origin), owner) for domain, owner in domains
     )
     model = PlaneRegionModel(
         source_key, "plane_regions", planes.ravel(), origin, planes, diagnostics, world
     )
-    residual = abs(model.predict(points[test, :2]) - points[test, 2])
+    residual = abs(model.predict(held_out[:, :2]) - held_out[:, 2])
     if not np.isfinite(residual).all():
         diagnostics["rejection_reasons"].append(
             "Local roof regions do not cover the held-out observations"
@@ -366,7 +451,7 @@ def fit_plane_regions(
     diagnostics.update(
         planes=len(planes),
         domains=len(patches),
-        validation_points=int(test.sum()),
+        validation_points=len(held_out),
         validation_median_error=float(median),
         validation_p90_error=float(p90),
         minimum_clearance=float(clearance),

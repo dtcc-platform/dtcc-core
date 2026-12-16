@@ -161,6 +161,22 @@ def test_local_plane_consolidation_keeps_relief_on_a_gentle_slope():
     np.testing.assert_array_equal(merged[labels[0, 0]], planes[0])
 
 
+def test_roof_detail_regularization_preserves_a_small_measured_tier():
+    from dtcc_core.builder.roofs.segmented import _regularize_details
+
+    labels = np.zeros((12, 22), dtype=int)
+    labels[3:6, 3:6] = 1
+    labels[3:6, 13:16] = 2
+    occupied = np.ones_like(labels, dtype=bool)
+    elevations = np.array([8.0, 8.3, 10.1])
+    heights = elevations[labels[occupied]]
+
+    _regularize_details(labels, occupied, heights, minimum_cells=4, feature_cells=14)
+
+    assert not np.any(labels == 1)
+    assert np.count_nonzero(labels == 2) == 9
+
+
 def test_local_plane_vectorization_simplifies_staircases_at_shared_junctions():
     import rasterio.features
     import shapely
