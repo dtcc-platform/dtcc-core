@@ -6,6 +6,8 @@ from . import gable
 
 
 class AsymmetricGable:
+    """Two independent roof slopes rising from a common eave elevation."""
+
     PARAMETERS = ("orientation_radians", "eave_elevation", "left_pitch", "right_pitch")
 
     @staticmethod
@@ -27,6 +29,8 @@ class AsymmetricGable:
 
 
 class BrokenPitch:
+    """Steep lower and shallow upper planes for gambrel and mansard roofs."""
+
     PARAMETERS = (
         "orientation_radians",
         "eave_elevation",

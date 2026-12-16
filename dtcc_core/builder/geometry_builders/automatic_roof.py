@@ -85,6 +85,7 @@ def _closed_shell(patches, footprint, ground):
 
 
 def automatic_shell(building, default_ground_height, always_use_default_ground):
+    """Fit and validate a closed building shell on the original footprint."""
     footprint = building.lod0
     polygon = (
         footprint.to_polygon(simplify=0)
