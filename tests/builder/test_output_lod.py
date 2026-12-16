@@ -82,6 +82,39 @@ def test_auto_fits_stepped_roof_as_closed_building(courtyard):
     assert is_watertight(source.lod2, tolerance=1e-7)
 
 
+def test_auto_retries_grid_outlines_when_continuous_outlines_fail_admission(
+    monkeypatch,
+):
+    from dtcc_core.builder.roofs import segmented
+    from dtcc_core.builder.roofs.automatic import fit_automatic
+
+    original = segmented.fit_plane_regions
+    attempts = []
+
+    def fit(*args, refine_outlines=False, **kwargs):
+        attempts.append(refine_outlines)
+        result = original(*args, **kwargs)
+        assert result.accepted
+        result.diagnostics["outline_refined"] = refine_outlines
+        return result
+
+    def admit(model):
+        if model.diagnostics.get("outline_refined"):
+            raise ValueError("Invalid continuous outline")
+        return model.patches(footprint)
+
+    monkeypatch.setattr(segmented, "fit_plane_regions", fit)
+    source = _stepped_source()
+    footprint = source.lod0.to_polygon(simplify=0)
+    result, patches = fit_automatic(
+        footprint, source.point_cloud.points, 0, source_key="step", admit=admit
+    )
+
+    assert attempts == [True, False]
+    assert result.accepted and patches
+    assert not result.diagnostics["outline_refined"]
+
+
 def test_auto_consolidates_shallow_roof_regions_and_preserves_a_raised_level():
     polygon = box(0, 0, 48, 20)
     source = building(polygon, model("flat", [8.0], polygon), observations=False)

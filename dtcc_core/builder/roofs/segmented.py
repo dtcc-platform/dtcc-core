@@ -5,12 +5,14 @@ from dataclasses import dataclass
 import numpy as np
 import rasterio.features
 import shapely
+from affine import Affine
 from rasterio.transform import from_origin
 from scipy import ndimage
 from scipy.spatial import cKDTree
 from shapely import affinity
 from shapely.geometry import Polygon, shape
 
+from .outlines import refine_grid_outlines
 from .partition import polygon_parts
 from .types import RoofFitResult, RoofModel, RoofPatch
 
@@ -220,10 +222,17 @@ def _merge_islands(labels, occupied, minimum_cells):
                 labels[region] = np.bincount(neighbours).argmax()
 
 
-def _vector_domains(labels, transform, pixel):
+def _vector_domains(labels, transform, *, refine_outlines=False):
+    coverage_available = shapely.geos_version >= (3, 12, 0) and hasattr(
+        shapely, "coverage_simplify"
+    )
+    if refine_outlines and not coverage_available:
+        return None
+
+    frame = Affine.identity() if refine_outlines else transform
     raw = [
         (shape(geometry), int(label))
-        for geometry, label in rasterio.features.shapes(labels, transform=transform)
+        for geometry, label in rasterio.features.shapes(labels, transform=frame)
     ]
     if len(raw) > MAX_DOMAINS:
         raise ValueError("Too many local roof regions")
@@ -234,16 +243,28 @@ def _vector_domains(labels, transform, pixel):
             owners.append(owner)
     if len(domains) > MAX_DOMAINS:
         raise ValueError("Too many local roof regions")
-    if (
-        shapely.geos_version >= (3, 12, 0)
-        and hasattr(shapely, "coverage_simplify")
-        and shapely.coverage_is_valid(domains)
-    ):
-        domains = shapely.coverage_simplify(domains, pixel, simplify_boundary=False)
+    if refine_outlines:
+        try:
+            refined = refine_grid_outlines(domains, labels)
+        except shapely.GEOSException:
+            return None
+        if refined is None:
+            return None
+        polygons, owners = refined
+        matrix = transform.to_shapely()
+        return tuple(
+            (affinity.affine_transform(polygon, matrix), int(owner))
+            for polygon, owner in zip(polygons, owners, strict=True)
+        )
+
+    if coverage_available and shapely.coverage_is_valid(domains):
+        domains = shapely.coverage_simplify(
+            domains, transform.a, simplify_boundary=False
+        )
     return tuple(zip(domains, owners, strict=True))
 
 
-def _plane_domains(points, footprint, level_tolerance):
+def _plane_domains(points, footprint, level_tolerance, refine_outlines):
     from ..geometry_builders.lod2 import _ransac_planes
 
     occupied, transform, pixel = _grid(footprint)
@@ -273,11 +294,17 @@ def _plane_domains(points, footprint, level_tolerance):
     near = ndimage.distance_transform_edt(
         ~occupied, return_distances=False, return_indices=True
     )
-    domains = _vector_domains(labels[tuple(near)], transform, pixel)
-    return planes, domains
+    extended = labels[tuple(near)]
+    if refine_outlines:
+        domains = _vector_domains(extended, transform, refine_outlines=True)
+        if domains is not None:
+            return planes, domains, True
+    return planes, _vector_domains(extended, transform), False
 
 
-def fit_plane_regions(footprint, points, ground, *, source_key, options):
+def fit_plane_regions(
+    footprint, points, ground, *, source_key, options, refine_outlines=False
+):
     """Fit several locally supported plane regions and validate unused returns."""
     diagnostics = dict(accepted=False, rejection_reasons=[])
     points = np.asarray(points, dtype=float)
@@ -303,12 +330,16 @@ def fit_plane_regions(footprint, points, ground, *, source_key, options):
     test = np.arange(len(points)) % 5 == 0
     shifted = np.c_[points[:, :2] - origin, points[:, 2]]
     try:
-        planes, domains = _plane_domains(
-            shifted[~test], local, min(options.face_inlier_distance, 0.6)
+        planes, domains, refined = _plane_domains(
+            shifted[~test],
+            local,
+            min(options.face_inlier_distance, 0.6),
+            refine_outlines,
         )
     except (ValueError, shapely.GEOSException) as exc:
         diagnostics["rejection_reasons"].append(str(exc))
         return RoofFitResult(None, diagnostics)
+    diagnostics["outline_refined"] = refined
     world = tuple(
         (affinity.translate(domain, *origin), owner) for domain, owner in domains
     )

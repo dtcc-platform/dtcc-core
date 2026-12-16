@@ -161,6 +161,43 @@ def test_local_plane_consolidation_keeps_relief_on_a_gentle_slope():
     np.testing.assert_array_equal(merged[labels[0, 0]], planes[0])
 
 
+def test_local_plane_vectorization_simplifies_staircases_at_shared_junctions():
+    import rasterio.features
+    import shapely
+    from affine import Affine
+    from shapely.geometry import shape
+
+    from dtcc_core.builder.roofs.segmented import _vector_domains
+
+    if shapely.geos_version < (3, 12, 0) or not hasattr(shapely, "coverage_simplify"):
+        pytest.skip("GEOS coverage simplification is unavailable")
+
+    rows, columns = np.indices((16, 20))
+    labels = np.where(columns <= 3 + rows // 2, 0, np.where(rows < 7, 1, 2))
+    labels = labels.astype(np.int16)
+    raw = [shape(geometry) for geometry, _ in rasterio.features.shapes(labels)]
+
+    domains = dict(
+        (owner, polygon)
+        for polygon, owner in _vector_domains(
+            labels, Affine.identity(), refine_outlines=True
+        )
+    )
+
+    coverage = list(domains.values())
+    assert not shapely.coverage_is_valid(raw)
+    assert all(isinstance(owner, int) for owner in domains)
+    assert shapely.coverage_is_valid(coverage)
+    assert shapely.coverage_union_all(coverage).equals(box(0, 0, 20, 16))
+    assert sum(shapely.get_num_coordinates(coverage)) < sum(
+        shapely.get_num_coordinates(raw)
+    )
+    edges = np.diff(np.asarray(domains[0].exterior.coords), axis=0)
+    assert np.count_nonzero(np.all(np.abs(edges) > 0, axis=1)) == 2
+    for owner, xy in enumerate([(2.5, 6.5), (17.5, 2.5), (17.5, 12.5)]):
+        assert domains[owner].contains(shapely.Point(*xy))
+
+
 def test_local_plane_vectorization_supports_older_geos(monkeypatch):
     import shapely
     from affine import Affine
@@ -173,7 +210,7 @@ def test_local_plane_vectorization_supports_older_geos(monkeypatch):
     monkeypatch.setattr(shapely, "geos_version", (3, 11, 0))
     monkeypatch.setattr(shapely, "coverage_is_valid", unsupported, raising=False)
     monkeypatch.setattr(shapely, "coverage_simplify", unsupported, raising=False)
-    domains = _vector_domains(np.array([[0, 1]], dtype=np.int16), Affine.identity(), 1)
+    domains = _vector_domains(np.array([[0, 1]], dtype=np.int16), Affine.identity())
     assert sorted(owner for _, owner in domains) == [0, 1]
 
 

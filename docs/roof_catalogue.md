@@ -159,9 +159,11 @@ For compound roofs, the automatic fallback finds planes from spatially sampled
 returns. Neighbouring cells are encouraged to share a plane where their heights
 agree. Shallow regions can share a flat level when their fitted heights support
 it. Consistent height jumps in the observations keep neighbouring levels
-separate. The resulting regions use the same planar face and wall assembly as
-catalogue fits. The fit is admitted only if it meets the roof error and
-ground-clearance thresholds.
+separate. On supported GEOS versions, each shared outline is smoothed and fitted
+as a single boundary. The fit keeps junctions fixed, keeps each roof region, and
+limits outline movement to one grid-cell diagonal. The grid outlines are used
+when the continuous outlines fail validation. The regions are clipped to the
+footprint before planar face and wall assembly.
 
 ## Evidence and fitting
 

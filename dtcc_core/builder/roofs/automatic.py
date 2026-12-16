@@ -8,25 +8,30 @@ from .fitting import fit_roof
 from .types import RoofFitOptions, RoofFitResult
 
 
-def fit_automatic(footprint, points, ground, *, source_key, admit, options=None):
-    """Apply the same two-stage roof selection to building solids and city meshes."""
+def _automatic_fits(footprint, points, ground, *, source_key, options):
     from .segmented import fit_plane_regions
 
+    settings = dict(source_key=source_key, options=options)
+    yield "catalogue", fit_roof(footprint, points, ground, **settings)
+    result = fit_plane_regions(
+        footprint, points, ground, refine_outlines=True, **settings
+    )
+    yield "plane_regions", result
+    if result.diagnostics.get("outline_refined"):
+        yield "plane_regions", fit_plane_regions(footprint, points, ground, **settings)
+
+
+def fit_automatic(footprint, points, ground, *, source_key, admit, options=None):
+    """Apply the same two-stage roof selection to building solids and city meshes."""
     if not np.isfinite(ground):
         return RoofFitResult(
             None, dict(accepted=False, rejection_reasons=["missing ground height"])
         ), None
     options = RoofFitOptions(shapes=tuple(REGISTRY)) if options is None else options
     attempts = []
-    for method in ("catalogue", "plane_regions"):
-        if method == "catalogue":
-            result = fit_roof(
-                footprint, points, ground, source_key=source_key, options=options
-            )
-        else:
-            result = fit_plane_regions(
-                footprint, points, ground, source_key=source_key, options=options
-            )
+    for method, result in _automatic_fits(
+        footprint, points, ground, source_key=source_key, options=options
+    ):
         reasons = list(result.diagnostics.get("rejection_reasons", []))
         if result.accepted:
             try:
