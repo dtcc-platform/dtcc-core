@@ -71,6 +71,10 @@ Every dataset is a `DatasetDescriptor` with:
 - `timeout_hint`: optional expected upper bound in seconds for service UIs.
 - `multi_file_formats`: serialized formats that usually produce companion
   files, such as `xdmf`.
+- `crs_describes_bounds`: `True` when the `crs` parameter is the CRS of the
+  request bounds, so WGS84 bounds are measured on the ellipsoid when the
+  requested domain is labelled. `False` (the default) when `crs` only sets the
+  output CRS, as in `building_footprints`.
 - `export_capabilities`: one entry per product: whether it exports as a
   canonical package, its web formats for `export(canonical=True, format=...)`,
   the constraints per format (Dataset `arguments` and data `preconditions`),
