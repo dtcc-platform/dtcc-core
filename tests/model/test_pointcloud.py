@@ -1,7 +1,8 @@
 import numpy as np
 import pytest
 
-from dtcc_core.model import Bounds, PointCloud, TimeSeries, exchange
+from dtcc_core.model import Bounds, Field, PointCloud, TimeSeries, exchange
+from dtcc_core.model.geometry.field_slice import FieldSlice
 
 
 @pytest.fixture
@@ -162,3 +163,125 @@ def test_remove_points_rejects_misaligned_series_before_mutating_cloud():
     np.testing.assert_array_equal(cloud.points[:, 0], [0, 1, 2])
     np.testing.assert_array_equal(cloud.classification, [1, 2, 9])
     np.testing.assert_array_equal(cloud.time_series[0].values, [[1, 2, 3]])
+
+
+def _fields():
+    return [
+        Field(
+            name="temp",
+            unit="K",
+            description="air temperature",
+            values=np.array([10.0, 11.0, 12.0], dtype=np.float32),
+            association="vertex",
+        ),
+        Field(
+            name="wind",
+            unit="m/s",
+            values=np.arange(9, dtype=np.int32).reshape(3, 3),
+            dim=3,
+            association="sample",
+        ),
+        Field(name="mean", unit="K", values=np.array([11.0]), association="geometry"),
+    ]
+
+
+@pytest.mark.parametrize("operation", ["remove", "keep", "crop", "remove_all"])
+def test_point_selection_keeps_fields_aligned(operation):
+    cloud = _tile(0, [1, 2, 9])
+    cloud.fields = _fields()
+    original = [item.values.copy() for item in cloud.fields]
+    original_fields = list(cloud.fields)
+    kept = [1, 2]
+    if operation == "remove":
+        selected = cloud.remove_points([0])
+    elif operation == "keep":
+        selected = cloud.keep_points(kept)
+    elif operation == "crop":
+        selected = cloud.crop(Bounds(1, -1, 2, 1))
+        assert len(cloud) == 3
+    else:
+        kept = []
+        selected = cloud.remove_points([0, 1, 2])
+
+    temp, wind, mean = selected.fields
+    np.testing.assert_array_equal(temp.values, original[0][kept])
+    np.testing.assert_array_equal(wind.values, original[1][kept])
+    np.testing.assert_array_equal(mean.values, original[2])
+    assert temp.values.dtype == np.float32
+    assert wind.values.dtype == np.int32
+    assert wind.values.shape == (len(kept), 3)
+    assert (temp.name, temp.unit, temp.description, temp.dim, temp.association) == (
+        "temp",
+        "K",
+        "air temperature",
+        1,
+        "vertex",
+    )
+    assert (wind.name, wind.unit, wind.dim, wind.association) == (
+        "wind",
+        "m/s",
+        3,
+        "sample",
+    )
+    for item, values in zip(original_fields, original, strict=True):
+        np.testing.assert_array_equal(item.values, values)
+
+    restored = exchange.loads(exchange.dumps(selected))
+    np.testing.assert_array_equal(restored.points[:, 0], kept)
+    np.testing.assert_array_equal(restored.fields[0].values, original[0][kept])
+    np.testing.assert_array_equal(restored.fields[1].values, original[1][kept])
+
+
+@pytest.mark.parametrize(
+    "association, values, message",
+    [
+        pytest.param(
+            "vertex", np.array([1.0, 2.0]), "'bad' has 2 rows for 3 points", id="short"
+        ),
+        pytest.param(
+            "sample",
+            np.array([1.0, 2.0, 3.0, 4.0]),
+            "'bad' has 4 rows for 3 points",
+            id="long",
+        ),
+        pytest.param(None, np.array([1.0, 2.0, 3.0]), "association None", id="unset"),
+        pytest.param("edge", np.array([1.0, 2.0]), "association 'edge'", id="edge"),
+        pytest.param("face", np.array([1.0]), "association 'face'", id="face"),
+        pytest.param("cell", np.array([1.0]), "association 'cell'", id="cell"),
+    ],
+)
+def test_remove_points_rejects_field_it_cannot_align_before_mutating_cloud(
+    association, values, message
+):
+    cloud = _tile(0, [1, 2, 9])
+    cloud.fields = _fields() + [
+        Field(name="bad", values=values, association=association)
+    ]
+
+    with pytest.raises(ValueError, match=message):
+        cloud.remove_points([0])
+
+    np.testing.assert_array_equal(cloud.points[:, 0], [0, 1, 2])
+    np.testing.assert_array_equal(cloud.classification, [1, 2, 9])
+    np.testing.assert_array_equal(cloud.fields[0].values, [10.0, 11.0, 12.0])
+    np.testing.assert_array_equal(cloud.fields[-1].values, values)
+
+
+def test_field_slice_still_converts_after_removing_points():
+    points = np.array([[0.0, 0, 0], [1, 0, 0], [2, 0, 0], [3, 0, 0]])
+    slice_ = FieldSlice(points=points, crs="EPSG:3006")
+    slice_.fields = [
+        Field(
+            name="t",
+            unit="K",
+            association="vertex",
+            values=np.array([[10.0], [11.0], [12.0], [13.0]]),
+        )
+    ]
+
+    slice_.remove_points([0])
+
+    features = slice_.to_geojson()["features"]
+    assert [f["geometry"]["coordinates"][0] for f in features] == [1, 2, 3]
+    assert [f["properties"]["t"] for f in features] == [11.0, 12.0, 13.0]
+    exchange.dumps(slice_)
