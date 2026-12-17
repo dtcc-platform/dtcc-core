@@ -66,7 +66,10 @@ The same rule applies to every live test through
 `tests/datasets/live/live_policy.py`: connection errors, timeouts and HTTP 5xx
 or 429 responses skip the case, and any other error fails it, including HTTP
 4xx, TLS and URL errors, and malformed payloads. The policy also looks at the
-original error when a download helper wraps it with `raise ... from`. Skipping hides outages, so the workflow below reports the skip count
+original error when a download helper wraps it with `raise ... from`. An
+Overpass server that answers with its HTML error page instead of JSON fails
+the case; the message quotes the page's error text after `server said:`.
+Skipping hides outages, so the workflow below reports the skip count
 alongside the failures.
 
 The `live-dataset-checks` GitHub workflow runs `tests/datasets/live` every
