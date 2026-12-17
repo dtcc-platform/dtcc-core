@@ -4765,3 +4765,41 @@ def test_city_volume_mesh_propagates_tetgen_failure(monkeypatch):
     assert len(calls) == 1
     assert len(stage_audit["attempts"]) == 1
     assert stage_audit["attempts"][0]["result"]["status"] == "failed"
+
+
+def _city_in_utm32_with_offset() -> City:
+    city = make_flat_city(
+        [make_building(Polygon([(30, 30), (50, 30), (50, 50), (30, 50), (30, 30)]))]
+    )
+    city.transform.srs = "EPSG:32632"
+    city.transform.affine[:3, 3] = [1000.0, 2000.0, 0.0]
+    return city
+
+
+def _assert_in_city_frame(meshes, city: City) -> None:
+    for mesh in meshes if isinstance(meshes, list) else [meshes]:
+        assert mesh.transform.srs == "EPSG:32632"
+        np.testing.assert_array_equal(mesh.transform.affine, city.transform.affine)
+        assert mesh.transform is not city.transform
+        # Vertices stay local: the offset lives only in the transform.
+        assert mesh.vertices[:, :2].min() >= 0.0
+        assert mesh.vertices[:, :2].max() <= 80.0
+
+
+@pytest.mark.parametrize(
+    "build, kwargs",
+    [
+        (build_city_flat_mesh, {}),
+        (build_city_surface_mesh, {}),
+        (build_city_surface_mesh, {"merge_meshes": False}),
+        (build_city_surface_mesh, {"isolated": True}),
+        (build_city_surface_mesh, {"lod": "lod2"}),
+    ],
+    ids=["flat", "surface", "surface-unmerged", "surface-isolated", "surface-lod2"],
+)
+def test_city_meshes_keep_the_city_coordinate_frame(build, kwargs):
+    city = _city_in_utm32_with_offset()
+
+    meshes = build(city, max_mesh_size=20.0, report_mesh_quality=False, **kwargs)
+
+    _assert_in_city_frame(meshes, city)
