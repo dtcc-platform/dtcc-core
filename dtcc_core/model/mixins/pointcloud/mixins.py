@@ -177,7 +177,7 @@ class PointcloudFilterMixin:
         """
         from dtcc_core.builder.pointcloud.filter import z_range_filter
 
-        return z_range_filter(self, zmin, zmax)
+        return z_range_filter(self.copy(), zmin, zmax)
 
     def remove_vegetation(self: "T_Pointcloud") -> "T_Pointcloud":
         """
