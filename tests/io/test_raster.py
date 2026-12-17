@@ -400,6 +400,25 @@ def test_web_optimized_cog_refuses_non_uint8_data(tmp_path):
     assert not path.exists()
 
 
+@pytest.mark.parametrize("crs", ["", "None"])
+def test_web_optimized_cog_refuses_a_raster_without_crs(tmp_path, crs):
+    path = tmp_path / "out.cog.tif"
+    with pytest.raises(RuntimeError, match="CRS"):
+        georeferenced(samples((64, 48, 3)), crs=crs).save(path)
+    assert not path.exists()
+
+
+def test_cog_without_crs_keeps_its_grid(tmp_path):
+    data = dem()
+    path = tmp_path / "dem.cog.tif"
+    georeferenced(data).save(path, web_optimized=False)
+    assert_valid_cog(path)
+    with rasterio.open(path) as src:
+        assert src.crs is None
+        assert src.transform == Affine(0.5, 0.0, 672500.0, 0.0, -0.5, 6577500.0)
+    np.testing.assert_array_equal(io.load_raster(path).data, data)
+
+
 @pytest.mark.parametrize(
     "data, options",
     [(samples((64, 48, 3)), {}), (dem(), {"web_optimized": False})],

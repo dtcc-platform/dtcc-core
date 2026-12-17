@@ -165,10 +165,10 @@ def _save_cog(raster: Raster, path: str | Path, alpha=False, web_optimized=True)
 
     With ``web_optimized=True`` the raster is reprojected to EPSG:3857 web
     mercator tiles and compressed with JPEG, or WebP when ``alpha=True``; only
-    uint8 data is accepted. Pixels the reprojection leaves uncovered are
-    masked when the raster has no nodata value or alpha band. Otherwise the
-    raster keeps its grid and is compressed with DEFLATE. ``alpha`` labels the
-    last band alpha, as for ``_save_geotif``.
+    uint8 data with a CRS is accepted. Pixels the reprojection leaves
+    uncovered are masked when the raster has no nodata value or alpha band.
+    Otherwise the raster keeps its grid and is compressed with DEFLATE.
+    ``alpha`` labels the last band alpha, as for ``_save_geotif``.
     """
     from rio_cogeo.cogeo import cog_translate
     from rio_cogeo.profiles import cog_profiles
@@ -177,6 +177,7 @@ def _save_cog(raster: Raster, path: str | Path, alpha=False, web_optimized=True)
         raise ValueError(
             f"alpha needs a raster with 2 or 4 bands, not {raster.channels}"
         )
+    has_crs = bool(raster.crs) and raster.crs != "None"
     data = raster.data
     profile = dict(
         driver="GTiff",
@@ -187,7 +188,7 @@ def _save_cog(raster: Raster, path: str | Path, alpha=False, web_optimized=True)
         transform=raster.georef,
         compress="DEFLATE",
     )
-    if raster.crs and raster.crs != "None":
+    if has_crs:
         profile["crs"] = raster.crs
     if not np.isnan(raster.nodata):
         profile["nodata"] = raster.nodata
@@ -197,6 +198,8 @@ def _save_cog(raster: Raster, path: str | Path, alpha=False, web_optimized=True)
     if web_optimized:
         if data.dtype != np.uint8:
             error("Web optimized COG requires uint8 data. Convert before exporting.")
+        if not has_crs:
+            error("Web optimized COG requires a CRS to reproject from.")
         if alpha:
             cog_profile = cog_profiles.get("webp")
         else:
