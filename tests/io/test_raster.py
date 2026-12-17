@@ -420,6 +420,15 @@ def test_cog_without_crs_keeps_its_grid(tmp_path):
     np.testing.assert_array_equal(io.load_raster(path).data, data)
 
 
+@pytest.mark.parametrize("name", ["out.COG.TIF", "out.Cog.tif", "out.cog.TIF"])
+def test_cog_suffix_matches_whatever_its_case(tmp_path, name):
+    path = tmp_path / name
+    sweref(samples((64, 48, 3))).save(path)
+    assert_valid_cog(path)
+    with rasterio.open(path) as src:
+        assert src.crs.to_epsg() == 3857
+
+
 @pytest.mark.parametrize(
     "data, options",
     [(samples((64, 48, 3)), {}), (dem(), {"web_optimized": False})],
