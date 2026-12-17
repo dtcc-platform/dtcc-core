@@ -6,6 +6,7 @@ import numpy as np
 import rasterio
 import rasterio.merge
 from PIL import Image
+from rasterio.io import MemoryFile
 
 from ..model import Raster
 from . import generic
@@ -116,7 +117,7 @@ def _save_json_raster(raster, path):
 WRITE_STRIP_BYTES = 8 * 1024**2
 
 
-def _save_geotif(raster, path, alpha=False):
+def _save_geotif(raster, path, alpha=False, cog=False):
     """Write a GeoTIFF with the raster's CRS and nodata, if set.
 
     (height, width, channels) data is written in windows of at most
@@ -125,8 +126,11 @@ def _save_geotif(raster, path, alpha=False):
     With ``alpha=True`` the last band is labelled alpha, which GeoTIFF supports
     for two bands (gray, alpha) or four (red, green, blue, alpha); otherwise no
     band is, whatever the band count. A CRS of "" or "None" (how the loader
-    records a file without one) is not written.
+    records a file without one) is not written. With ``cog=True`` the raster
+    is written by ``_save_cog`` with its defaults instead.
     """
+    if cog:
+        return _save_cog(raster, path, alpha=alpha)
     if alpha and raster.channels not in (2, 4):
         raise ValueError(
             f"alpha needs a raster with 2 or 4 bands, not {raster.channels}"
@@ -152,6 +156,79 @@ def _save_geotif(raster, path, alpha=False):
             dst.write(data, 1)
         else:
             _write_bands_in_windows(dst, data)
+    return True
+
+
+def _save_cog(raster: Raster, path: str | Path, alpha=False, web_optimized=True):
+    """Write a cloud-optimized GeoTIFF with the raster's CRS and nodata, if set.
+
+    With ``web_optimized=True`` the raster is reprojected to EPSG:3857 web
+    mercator tiles and compressed with JPEG, or WebP when ``alpha=True``; only
+    uint8 data is accepted. Pixels the reprojection leaves uncovered are
+    masked when the raster has no nodata value or alpha band. Otherwise the
+    raster keeps its grid and is compressed with DEFLATE. ``alpha`` labels the
+    last band alpha, as for ``_save_geotif``.
+    """
+    from rio_cogeo.cogeo import cog_translate
+    from rio_cogeo.profiles import cog_profiles
+
+    if alpha and raster.channels not in (2, 4):
+        raise ValueError(
+            f"alpha needs a raster with 2 or 4 bands, not {raster.channels}"
+        )
+    data = raster.data
+    profile = dict(
+        driver="GTiff",
+        height=raster.height,
+        width=raster.width,
+        count=raster.channels,
+        dtype=data.dtype,
+        transform=raster.georef,
+        compress="DEFLATE",
+    )
+    if raster.crs and raster.crs != "None":
+        profile["crs"] = raster.crs
+    if not np.isnan(raster.nodata):
+        profile["nodata"] = raster.nodata
+    if raster.channels > 1:
+        profile["alpha"] = "YES" if alpha else "UNSPECIFIED"
+
+    if web_optimized:
+        if data.dtype != np.uint8:
+            error("Web optimized COG requires uint8 data. Convert before exporting.")
+        if alpha:
+            cog_profile = cog_profiles.get("webp")
+        else:
+            cog_profile = cog_profiles.get("jpeg")
+    else:
+        cog_profile = cog_profiles.get("deflate")
+
+    # A nodata value or alpha band marks missing pixels in the output itself,
+    # as the loader reads them; an internal mask would replace either. The
+    # mask is added only where neither exists and web optimization leaves
+    # uncovered pixels. JPEG cannot keep either, so rio-cogeo masks them.
+    add_mask = web_optimized and np.isnan(raster.nodata) and not alpha
+
+    with MemoryFile() as mem:
+        with mem.open(**profile) as tmp:
+            if raster.channels == 1:
+                tmp.write(data, 1)
+            else:
+                _write_bands_in_windows(tmp, data)
+            if add_mask:
+                # rio-cogeo tracks which reprojected pixels the source covers
+                # only for a source with a mask or alpha band.
+                tmp.write_mask(True)
+        with mem.open() as tmp:
+            cog_translate(
+                tmp,
+                path,
+                cog_profile,
+                web_optimized=web_optimized,
+                add_mask=add_mask,
+                in_memory=True,
+            )
+
     return True
 
 
@@ -398,6 +475,7 @@ _save_formats = {
         ".dtcc": save_model,
         ".json": _save_json_raster,
         ".tif": _save_geotif,
+        ".cog.tif": _save_cog,
         ".png": _save_image,
         ".jpg": _save_image,
         ".csv": _save_csv,

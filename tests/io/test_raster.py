@@ -325,3 +325,87 @@ def test_merging_tiles_with_different_nodata_warns(tmp_path, caplog):
     merged = io.load_raster(paths)
     assert merged.nodata == -9999.0
     assert "nodata" in caplog.text and "b.tif" in caplog.text
+
+
+# Cloud-optimized GeoTIFF writer
+
+
+def assert_valid_cog(path):
+    from rio_cogeo.cogeo import cog_validate
+
+    is_valid, errors, _ = cog_validate(path, quiet=True)
+    assert is_valid, errors
+
+
+def sweref(data, **kwargs):
+    return georeferenced(data, crs="EPSG:3006", **kwargs)
+
+
+def dem(shape=(64, 48)):
+    return np.linspace(0.0, 300.0, np.prod(shape), dtype=np.float32).reshape(shape)
+
+
+def test_cog_keeps_dem_values_grid_and_nodata(tmp_path):
+    data = dem()
+    data[:8, :8] = -9999.0
+    path = tmp_path / "dem.cog.tif"
+    sweref(data, nodata=-9999.0).save(path, web_optimized=False)
+    assert_valid_cog(path)
+    with rasterio.open(path) as src:
+        assert src.crs.to_epsg() == 3006
+        assert src.transform == Affine(0.5, 0.0, 672500.0, 0.0, -0.5, 6577500.0)
+        assert src.mask_flag_enums == ([MaskFlags.nodata],)
+    loaded = io.load_raster(path)
+    np.testing.assert_array_equal(loaded.data, data)
+    assert loaded.nodata == -9999.0
+
+
+@pytest.mark.parametrize("shape", [(64, 48), (64, 48, 3)])
+def test_cog_round_trips_band_layout(tmp_path, shape):
+    data = samples(shape)
+    path = tmp_path / "out.cog.tif"
+    sweref(data).save(path, web_optimized=False)
+    assert_valid_cog(path)
+    np.testing.assert_array_equal(io.load_raster(path).data, data)
+
+
+def test_cog_keeps_the_alpha_band(tmp_path):
+    data = samples((64, 48, 4))
+    path = tmp_path / "rgba.cog.tif"
+    sweref(data).save(path, alpha=True, web_optimized=False)
+    assert_valid_cog(path)
+    with rasterio.open(path) as src:
+        assert src.count == 4
+        assert src.colorinterp[-1] == ColorInterp.alpha
+        np.testing.assert_array_equal(src.read(4), data[..., 3])
+
+
+def test_web_optimized_cog_is_masked_web_mercator(tmp_path):
+    path = tmp_path / "web.cog.tif"
+    sweref(samples((64, 48, 3))).save(path)
+    assert_valid_cog(path)
+    with rasterio.open(path) as src:
+        assert src.crs.to_epsg() == 3857
+        assert src.count == 3
+        assert src.mask_flag_enums[0] == [MaskFlags.per_dataset]
+        mask = src.dataset_mask() > 0
+        assert mask.any() and not mask.all()
+        assert not (src.read() == 0).all(axis=0)[mask].any()
+
+
+def test_web_optimized_cog_refuses_non_uint8_data(tmp_path):
+    path = tmp_path / "dem.cog.tif"
+    with pytest.raises(RuntimeError, match="uint8"):
+        sweref(dem()).save(path)
+    assert not path.exists()
+
+
+def test_cog_flag_on_tif_path_writes_the_same_cog(tmp_path):
+    raster = sweref(samples((64, 48, 3)))
+    flagged, suffixed = tmp_path / "flag.tif", tmp_path / "suffix.cog.tif"
+    raster.save(flagged, cog=True)
+    raster.save(suffixed)
+    assert_valid_cog(flagged)
+    with rasterio.open(flagged) as a, rasterio.open(suffixed) as b:
+        assert a.profile == b.profile
+        np.testing.assert_array_equal(a.read(), b.read())
