@@ -176,10 +176,9 @@ class City(
         dict
             The FeatureCollection.
         """
-        from ...io.geojson import exported_coordinates
+        from ...io.geojson import exported_parts
 
-        model = exported_coordinates(self)
-        return _buildings_geojson(model, model.buildings, crs)
+        return _buildings_geojson(self, exported_parts(self, self.buildings), crs)
 
     def replace_buildings(self, buildings: list[Building]):
         """Replace all buildings in city with new list of buildings."""
