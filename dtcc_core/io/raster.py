@@ -170,6 +170,7 @@ def _save_cog(raster: Raster, path: str | Path, alpha=False, web_optimized=True)
     Otherwise the raster keeps its grid and is compressed with DEFLATE.
     ``alpha`` labels the last band alpha, as for ``_save_geotif``.
     """
+    import morecantile
     from rio_cogeo.cogeo import cog_translate
     from rio_cogeo.profiles import cog_profiles
 
@@ -228,7 +229,7 @@ def _save_cog(raster: Raster, path: str | Path, alpha=False, web_optimized=True)
                 tmp,
                 path,
                 cog_profile,
-                web_optimized=web_optimized,
+                tms=morecantile.tms.get("WebMercatorQuad") if web_optimized else None,
                 add_mask=add_mask,
                 in_memory=True,
             )

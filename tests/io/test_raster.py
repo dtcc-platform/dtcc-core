@@ -380,6 +380,7 @@ def test_cog_keeps_the_alpha_band(tmp_path):
         np.testing.assert_array_equal(src.read(4), data[..., 3])
 
 
+@pytest.mark.filterwarnings("error:'web_optomized' option is deprecated")
 def test_web_optimized_cog_is_masked_web_mercator(tmp_path):
     path = tmp_path / "web.cog.tif"
     sweref(samples((64, 48, 3))).save(path)

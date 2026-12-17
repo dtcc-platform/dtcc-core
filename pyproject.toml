@@ -39,6 +39,7 @@ dependencies = [
     "rich>=13.0.0",
     "dtcc-mesher @ git+https://github.com/dtcc-platform/dtcc-mesher.git@d9643e735097c719ebeab8bacc06f4ed1f9ae042",
     "rio-cogeo>=7.0.3",
+    "morecantile>=5.0, <8.0",
 ]
 
 version = "0.9.8dev"
