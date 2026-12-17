@@ -113,7 +113,7 @@ def load(
             if not cityjson_path.exists():
                 raise FileNotFoundError(f"File {cityjson_path} not found")
 
-            if cityjson_path.suffix == ".zip":
+            if cityjson_path.suffix.lower() == ".zip":
                 with zipfile.ZipFile(cityjson_path, "r") as z:
                     files = z.namelist()
                     if len(files) != 1 or not files[0].endswith(".json"):
