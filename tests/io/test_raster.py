@@ -400,11 +400,16 @@ def test_web_optimized_cog_refuses_non_uint8_data(tmp_path):
     assert not path.exists()
 
 
-def test_cog_flag_on_tif_path_writes_the_same_cog(tmp_path):
-    raster = sweref(samples((64, 48, 3)))
+@pytest.mark.parametrize(
+    "data, options",
+    [(samples((64, 48, 3)), {}), (dem(), {"web_optimized": False})],
+    ids=["web_rgb", "dem"],
+)
+def test_cog_flag_on_tif_path_writes_the_same_cog(tmp_path, data, options):
+    raster = sweref(data)
     flagged, suffixed = tmp_path / "flag.tif", tmp_path / "suffix.cog.tif"
-    raster.save(flagged, cog=True)
-    raster.save(suffixed)
+    raster.save(flagged, cog=True, **options)
+    raster.save(suffixed, **options)
     assert_valid_cog(flagged)
     with rasterio.open(flagged) as a, rasterio.open(suffixed) as b:
         assert a.profile == b.profile

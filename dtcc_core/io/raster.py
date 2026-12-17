@@ -117,7 +117,7 @@ def _save_json_raster(raster, path):
 WRITE_STRIP_BYTES = 8 * 1024**2
 
 
-def _save_geotif(raster, path, alpha=False, cog=False):
+def _save_geotif(raster, path, alpha=False, cog=False, web_optimized=True):
     """Write a GeoTIFF with the raster's CRS and nodata, if set.
 
     (height, width, channels) data is written in windows of at most
@@ -127,10 +127,11 @@ def _save_geotif(raster, path, alpha=False, cog=False):
     for two bands (gray, alpha) or four (red, green, blue, alpha); otherwise no
     band is, whatever the band count. A CRS of "" or "None" (how the loader
     records a file without one) is not written. With ``cog=True`` the raster
-    is written by ``_save_cog`` with its defaults instead.
+    is written by ``_save_cog`` instead, with ``alpha`` and ``web_optimized``;
+    ``web_optimized`` is ignored otherwise.
     """
     if cog:
-        return _save_cog(raster, path, alpha=alpha)
+        return _save_cog(raster, path, alpha=alpha, web_optimized=web_optimized)
     if alpha and raster.channels not in (2, 4):
         raise ValueError(
             f"alpha needs a raster with 2 or 4 bands, not {raster.channels}"
