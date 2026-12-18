@@ -185,12 +185,14 @@ def _save_cog(
 
     With ``web_optimized=True`` the raster is reprojected to EPSG:3857 web
     mercator tiles and compressed with JPEG, or WebP when ``alpha=True``; only
-    uint8 data with a CRS is accepted. Pixels the reprojection leaves
+    uint8 data with a CRS is accepted, with 1 or 3 bands for JPEG and 4 (red,
+    green, blue, alpha) for WebP. Pixels the reprojection leaves
     uncovered are masked when the raster has no nodata value or alpha band.
     Otherwise the raster keeps its grid and is compressed with DEFLATE.
     ``alpha`` labels the last band alpha, as for ``_save_geotif``.
 
-    The raster is first written to an uncompressed, tiled source file.
+    The raster is first written to an uncompressed, tiled source file, named
+    after the output so that one left by a killed process can be traced.
     rio-cogeo copies that to an uncompressed intermediate file on the output's
     grid, builds overviews in it, and compresses it into the output. With
     ``in_memory=False`` the source and intermediate are temporary files in the
@@ -232,6 +234,7 @@ def _save_cog(
             error("Web optimized COG requires uint8 data. Convert before exporting.")
         if not has_crs:
             error("Web optimized COG requires a CRS to reproject from.")
+        _check_web_cog_bands(raster.channels, alpha)
         if alpha:
             cog_profile = cog_profiles.get("webp")
         else:
@@ -253,7 +256,7 @@ def _save_cog(
     try:
         with (
             rasterio.Env(GDAL_TIFF_INTERNAL_MASK=True),
-            _cog_source(Path(path).parent, in_memory) as source,
+            _cog_source(Path(path), in_memory) as source,
         ):
             set_gdal_config("GDAL_CACHEMAX", COG_GDAL_CACHE_BYTES)
             with rasterio.open(source, "w", **profile) as tmp:
@@ -274,6 +277,7 @@ def _save_cog(
                     ),
                     add_mask=add_mask,
                     in_memory=in_memory,
+                    quiet=True,
                 )
     finally:
         set_gdal_config("GDAL_CACHEMAX", cache_limit)
@@ -281,18 +285,45 @@ def _save_cog(
     return True
 
 
+def _check_web_cog_bands(bands, alpha):
+    """Raise ValueError if a web optimized COG's codec cannot take ``bands``.
+
+    JPEG, used without alpha, takes 1 or 3 bands; WebP, used with alpha, is
+    given 4 (red, green, blue, alpha), as alpha allows 2 or 4 bands and WebP
+    takes 3 or 4.
+    """
+    if alpha and bands != 4:
+        raise ValueError(
+            "A web optimized COG with alpha is compressed with WebP, which "
+            f"takes 4 bands (red, green, blue, alpha), not {bands}; use "
+            "web_optimized=False to keep the raster's grid and bands."
+        )
+    if not alpha and bands not in (1, 3):
+        hint = (
+            "alpha=True if the last band is alpha"
+            if bands == 4
+            else "web_optimized=False to keep the raster's grid and bands"
+        )
+        raise ValueError(
+            "A web optimized COG is compressed with JPEG, which takes 1 or 3 "
+            f"bands, not {bands}; use {hint}."
+        )
+
+
 @contextmanager
-def _cog_source(folder, in_memory):
+def _cog_source(path, in_memory):
     """Yield the path of a COG export's source file and remove the file after.
 
-    The file is a temporary file in ``folder``, or one in GDAL's in-memory file
-    system when ``in_memory=True``.
+    The file is a temporary file next to ``path``, named after it, or one in
+    GDAL's in-memory file system when ``in_memory=True``.
     """
     if in_memory:
         with MemoryFile(ext=".tif") as memfile:
             yield memfile.name
         return
-    fd, source = tempfile.mkstemp(suffix=".tif", dir=folder)
+    fd, source = tempfile.mkstemp(
+        prefix=f"{path.name}.", suffix=".tmp.tif", dir=path.parent
+    )
     os.close(fd)
     try:
         yield source
@@ -534,9 +565,9 @@ def save(raster: Raster, path, **kwargs):
         whatever the path's extension.
     alpha : bool, optional
         ``.tif`` and ``.cog.tif``. Label the last band alpha, for a raster with
-        2 bands (gray, alpha) or 4 (red, green, blue, alpha). In a web
-        optimized COG it also selects WebP compression, which keeps the alpha
-        band, instead of JPEG. Default False.
+        2 bands (gray, alpha) or 4 (red, green, blue, alpha). A web optimized
+        COG with alpha needs 4 bands and is compressed with WebP, which keeps
+        the alpha band, instead of JPEG. Default False.
     cog : bool, optional
         ``.tif``. Write a cloud-optimized GeoTIFF, as ``.cog.tif`` does.
         Default False.
@@ -544,9 +575,9 @@ def save(raster: Raster, path, **kwargs):
         Cloud-optimized GeoTIFFs (``.cog.tif``, or ``.tif`` with ``cog=True``).
         True reprojects to EPSG:3857 web mercator tiles compressed with JPEG,
         or WebP with ``alpha=True``, for imagery shown on web maps; it needs
-        uint8 data and a CRS. False keeps the raster's grid, data type and
-        values and compresses with DEFLATE, as elevation and other measured
-        data need. Default True.
+        uint8 data, a CRS, and 1 or 3 bands, or 4 with ``alpha=True``. False
+        keeps the raster's grid, data type and values and compresses with
+        DEFLATE, as elevation and other measured data need. Default True.
     in_memory : bool, optional
         Cloud-optimized GeoTIFFs. The export makes two uncompressed temporary
         copies of the raster, together about twice its size. False writes them

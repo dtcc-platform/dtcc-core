@@ -404,6 +404,23 @@ def test_web_optimized_cog_refuses_non_uint8_data(tmp_path):
     assert not path.exists()
 
 
+@pytest.mark.parametrize(
+    "bands, alpha, hint",
+    [
+        (2, False, "web_optimized=False"),
+        (2, True, "web_optimized=False"),
+        (4, False, "alpha=True"),
+    ],
+    ids=["gray_alpha_unlabelled", "gray_alpha", "rgba_unlabelled"],
+)
+def test_web_optimized_cog_refuses_band_counts_its_codec_cannot_take(
+    tmp_path, bands, alpha, hint
+):
+    with pytest.raises(ValueError, match=f"not {bands}.*{hint}"):
+        sweref(samples((64, 48, bands))).save(tmp_path / "out.cog.tif", alpha=alpha)
+    assert list(tmp_path.iterdir()) == []
+
+
 @pytest.mark.parametrize("crs", ["", "None"])
 def test_web_optimized_cog_refuses_a_raster_without_crs(tmp_path, crs):
     path = tmp_path / "out.cog.tif"
@@ -638,3 +655,26 @@ def test_cog_flag_on_tif_path_passes_in_memory_on(tmp_path):
     raster.save(tmp_path / "flag.tif", cog=True, web_optimized=False, in_memory=True)
     assert_valid_cog(tmp_path / "flag.tif")
     assert [p.name for p in tmp_path.iterdir()] == ["flag.tif"]
+
+
+def test_cog_export_prints_no_progress(tmp_path, capfd):
+    sweref(sweref_rgb()).save(tmp_path / "out.cog.tif")
+    err = capfd.readouterr().err
+    assert "Reading input" not in err
+    assert "Writing output" not in err
+
+
+def test_cog_source_file_is_named_after_the_output(tmp_path, monkeypatch):
+    import rio_cogeo.cogeo
+
+    translate = rio_cogeo.cogeo.cog_translate
+    names = []
+
+    def watched(src, *args, **kwargs):
+        names.append(Path(src.name).name)
+        return translate(src, *args, **kwargs)
+
+    monkeypatch.setattr(rio_cogeo.cogeo, "cog_translate", watched)
+    sweref(dem()).save(tmp_path / "out.cog.tif", web_optimized=False)
+    [name] = names
+    assert name.startswith("out.cog.tif.") and name.endswith(".tmp.tif")
