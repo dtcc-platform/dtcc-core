@@ -1,6 +1,7 @@
 import os
 import tempfile
 import warnings
+from contextlib import contextmanager
 from functools import cache, partial
 from pathlib import Path
 
@@ -9,6 +10,7 @@ import rasterio
 import rasterio.merge
 from PIL import Image
 from rasterio.env import get_gdal_config, set_gdal_config
+from rasterio.io import MemoryFile
 
 from ..model import Raster
 from . import generic
@@ -121,7 +123,9 @@ WRITE_STRIP_BYTES = 8 * 1024**2
 COG_GDAL_CACHE_BYTES = 64 * 1024**2
 
 
-def _save_geotif(raster, path, alpha=False, cog=False, web_optimized=True):
+def _save_geotif(
+    raster, path, alpha=False, cog=False, web_optimized=True, in_memory=False
+):
     """Write a GeoTIFF with the raster's CRS and nodata, if set.
 
     (height, width, channels) data is written in windows of at most
@@ -131,11 +135,17 @@ def _save_geotif(raster, path, alpha=False, cog=False, web_optimized=True):
     for two bands (gray, alpha) or four (red, green, blue, alpha); otherwise no
     band is, whatever the band count. A CRS of "" or "None" (how the loader
     records a file without one) is not written. With ``cog=True`` the raster
-    is written by ``_save_cog`` instead, with ``alpha`` and ``web_optimized``;
-    ``web_optimized`` is ignored otherwise.
+    is written by ``_save_cog`` instead, with ``alpha``, ``web_optimized`` and
+    ``in_memory``; those two are ignored otherwise.
     """
     if cog:
-        return _save_cog(raster, path, alpha=alpha, web_optimized=web_optimized)
+        return _save_cog(
+            raster,
+            path,
+            alpha=alpha,
+            web_optimized=web_optimized,
+            in_memory=in_memory,
+        )
     if alpha and raster.channels not in (2, 4):
         raise ValueError(
             f"alpha needs a raster with 2 or 4 bands, not {raster.channels}"
@@ -164,7 +174,13 @@ def _save_geotif(raster, path, alpha=False, cog=False, web_optimized=True):
     return True
 
 
-def _save_cog(raster: Raster, path: str | Path, alpha=False, web_optimized=True):
+def _save_cog(
+    raster: Raster,
+    path: str | Path,
+    alpha=False,
+    web_optimized=True,
+    in_memory=False,
+):
     """Write a cloud-optimized GeoTIFF with the raster's CRS and nodata, if set.
 
     With ``web_optimized=True`` the raster is reprojected to EPSG:3857 web
@@ -174,9 +190,11 @@ def _save_cog(raster: Raster, path: str | Path, alpha=False, web_optimized=True)
     Otherwise the raster keeps its grid and is compressed with DEFLATE.
     ``alpha`` labels the last band alpha, as for ``_save_geotif``.
 
-    The export writes temporary files of about the raster's size in the
-    output's folder and removes them; GDAL's block cache is limited to
-    COG_GDAL_CACHE_BYTES meanwhile.
+    The export makes two uncompressed copies of the raster, the second with
+    overviews, and removes them when it ends. They are temporary files in the
+    output's folder, or with ``in_memory=True`` they are held in memory and
+    nothing but the output is written to disk. GDAL's block cache is limited
+    to COG_GDAL_CACHE_BYTES meanwhile.
     """
     import morecantile
     from rio_cogeo.cogeo import cog_translate
@@ -222,17 +240,16 @@ def _save_cog(raster: Raster, path: str | Path, alpha=False, web_optimized=True)
     # uncovered pixels. JPEG cannot keep either, so rio-cogeo masks them.
     add_mask = web_optimized and np.isnan(raster.nodata) and not alpha
 
-    # The source and rio-cogeo's intermediate file are kept on disk next to
-    # the output, so the export holds little in memory beyond the raster.
-    fd, source = tempfile.mkstemp(suffix=".tif", dir=Path(path).parent)
-    os.close(fd)
     # GDAL's cache limit is restored by hand: a rasterio.Env nested in a
     # caller's Env leaves its own limit in place when it exits.
     # Internal masks keep .msk files of the temporary files from being left
     # behind where GDAL (before 3.9) writes masks externally by default.
     cache_limit = get_gdal_config("GDAL_CACHEMAX")
     try:
-        with rasterio.Env(GDAL_TIFF_INTERNAL_MASK=True):
+        with (
+            rasterio.Env(GDAL_TIFF_INTERNAL_MASK=True),
+            _cog_source(Path(path).parent, in_memory) as source,
+        ):
             set_gdal_config("GDAL_CACHEMAX", COG_GDAL_CACHE_BYTES)
             with rasterio.open(source, "w", **profile) as tmp:
                 _write_bands_in_windows(tmp, data)
@@ -251,13 +268,31 @@ def _save_cog(raster: Raster, path: str | Path, alpha=False, web_optimized=True)
                         else None
                     ),
                     add_mask=add_mask,
-                    in_memory=False,
+                    in_memory=in_memory,
                 )
     finally:
         set_gdal_config("GDAL_CACHEMAX", cache_limit)
-        os.remove(source)
 
     return True
+
+
+@contextmanager
+def _cog_source(folder, in_memory):
+    """Yield the path of a COG export's source file and remove the file after.
+
+    The file is a temporary file in ``folder``, or one in GDAL's in-memory file
+    system when ``in_memory=True``.
+    """
+    if in_memory:
+        with MemoryFile(ext=".tif") as memfile:
+            yield memfile.name
+        return
+    fd, source = tempfile.mkstemp(suffix=".tif", dir=folder)
+    os.close(fd)
+    try:
+        yield source
+    finally:
+        os.remove(source)
 
 
 def _write_bands_in_windows(dst, data):

@@ -585,3 +585,56 @@ def test_cog_leaves_no_mask_file_when_gdal_writes_external_masks(tmp_path):
     assert [p.name for p in tmp_path.iterdir()] == ["out.cog.tif"]
     with rasterio.open(tmp_path / "out.cog.tif") as src:
         assert src.mask_flag_enums[0] == [MaskFlags.per_dataset]
+
+
+def sweref_rgba():
+    return samples((64, 48, 4))
+
+
+IN_MEMORY_CASES = pytest.mark.parametrize(
+    "data, options",
+    [
+        (sweref_rgb, {}),
+        (sweref_rgba, {"alpha": True}),
+        (dem, {"web_optimized": False}),
+    ],
+    ids=["web_rgb_with_mask", "web_rgba", "dem"],
+)
+
+
+@IN_MEMORY_CASES
+def test_cog_in_memory_writes_no_temporary_file(tmp_path, data, options, monkeypatch):
+    import rio_cogeo.cogeo
+
+    translate = rio_cogeo.cogeo.cog_translate
+    calls = []
+
+    def watched(*args, **kwargs):
+        calls.append(([p.name for p in tmp_path.iterdir()], kwargs["in_memory"]))
+        return translate(*args, **kwargs)
+
+    monkeypatch.setattr(rio_cogeo.cogeo, "cog_translate", watched)
+    sweref(data()).save(tmp_path / "out.cog.tif", in_memory=True, **options)
+    assert calls == [([], True)]
+    assert [p.name for p in tmp_path.iterdir()] == ["out.cog.tif"]
+
+
+@IN_MEMORY_CASES
+def test_cog_in_memory_writes_the_same_cog_as_on_disk(tmp_path, data, options):
+    raster = sweref(data())
+    memory, disk = tmp_path / "memory.cog.tif", tmp_path / "disk.cog.tif"
+    raster.save(memory, in_memory=True, **options)
+    raster.save(disk, **options)
+    assert_valid_cog(memory)
+    with rasterio.open(memory) as a, rasterio.open(disk) as b:
+        assert a.profile == b.profile
+        assert a.mask_flag_enums == b.mask_flag_enums
+        np.testing.assert_array_equal(a.read(), b.read())
+        np.testing.assert_array_equal(a.dataset_mask(), b.dataset_mask())
+
+
+def test_cog_flag_on_tif_path_passes_in_memory_on(tmp_path):
+    raster = sweref(dem())
+    raster.save(tmp_path / "flag.tif", cog=True, web_optimized=False, in_memory=True)
+    assert_valid_cog(tmp_path / "flag.tif")
+    assert [p.name for p in tmp_path.iterdir()] == ["flag.tif"]
