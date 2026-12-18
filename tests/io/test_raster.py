@@ -568,7 +568,20 @@ def test_cog_relative_path_writes_in_the_working_directory(tmp_path, monkeypatch
     assert_valid_cog(tmp_path / "out.cog.tif")
 
 
-def test_cog_export_keeps_the_callers_gdal_cache_limit(tmp_path):
-    with rasterio.Env(GDAL_CACHEMAX=300 * 1024**2):
+@pytest.mark.parametrize(
+    "env_options", [{}, {"GDAL_CACHEMAX": 300 * 1024**2}], ids=["inherited", "set"]
+)
+def test_cog_export_keeps_the_callers_gdal_cache_limit(tmp_path, env_options):
+    with rasterio.Env(**env_options):
+        limit = get_gdal_config("GDAL_CACHEMAX")
         sweref(dem()).save(tmp_path / "out.cog.tif", web_optimized=False)
-        assert get_gdal_config("GDAL_CACHEMAX") == 300 * 1024**2
+        assert get_gdal_config("GDAL_CACHEMAX") == limit
+
+
+def test_cog_leaves_no_mask_file_when_gdal_writes_external_masks(tmp_path):
+    # GDAL before 3.9 writes masks to .msk files by default.
+    with rasterio.Env(GDAL_TIFF_INTERNAL_MASK=False):
+        sweref(sweref_rgb()).save(tmp_path / "out.cog.tif")
+    assert [p.name for p in tmp_path.iterdir()] == ["out.cog.tif"]
+    with rasterio.open(tmp_path / "out.cog.tif") as src:
+        assert src.mask_flag_enums[0] == [MaskFlags.per_dataset]

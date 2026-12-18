@@ -8,6 +8,7 @@ import numpy as np
 import rasterio
 import rasterio.merge
 from PIL import Image
+from rasterio.env import get_gdal_config, set_gdal_config
 
 from ..model import Raster
 from . import generic
@@ -225,8 +226,14 @@ def _save_cog(raster: Raster, path: str | Path, alpha=False, web_optimized=True)
     # the output, so the export holds little in memory beyond the raster.
     fd, source = tempfile.mkstemp(suffix=".tif", dir=Path(path).parent)
     os.close(fd)
+    # GDAL's cache limit is restored by hand: a rasterio.Env nested in a
+    # caller's Env leaves its own limit in place when it exits.
+    # Internal masks keep .msk files of the temporary files from being left
+    # behind where GDAL (before 3.9) writes masks externally by default.
+    cache_limit = get_gdal_config("GDAL_CACHEMAX")
     try:
-        with rasterio.Env(GDAL_CACHEMAX=COG_GDAL_CACHE_BYTES):
+        with rasterio.Env(GDAL_TIFF_INTERNAL_MASK=True):
+            set_gdal_config("GDAL_CACHEMAX", COG_GDAL_CACHE_BYTES)
             with rasterio.open(source, "w", **profile) as tmp:
                 _write_bands_in_windows(tmp, data)
                 if add_mask:
@@ -247,6 +254,7 @@ def _save_cog(raster: Raster, path: str | Path, alpha=False, web_optimized=True)
                     in_memory=False,
                 )
     finally:
+        set_gdal_config("GDAL_CACHEMAX", cache_limit)
         os.remove(source)
 
     return True
