@@ -1,3 +1,5 @@
+import os
+import tempfile
 import warnings
 from functools import cache, partial
 from pathlib import Path
@@ -6,7 +8,6 @@ import numpy as np
 import rasterio
 import rasterio.merge
 from PIL import Image
-from rasterio.io import MemoryFile
 
 from ..model import Raster
 from . import generic
@@ -115,6 +116,8 @@ def _save_json_raster(raster, path):
 
 # Largest array copied at once when writing (height, width, channels) data.
 WRITE_STRIP_BYTES = 8 * 1024**2
+# GDAL block cache limit while a COG is exported.
+COG_GDAL_CACHE_BYTES = 64 * 1024**2
 
 
 def _save_geotif(raster, path, alpha=False, cog=False, web_optimized=True):
@@ -169,6 +172,10 @@ def _save_cog(raster: Raster, path: str | Path, alpha=False, web_optimized=True)
     uncovered are masked when the raster has no nodata value or alpha band.
     Otherwise the raster keeps its grid and is compressed with DEFLATE.
     ``alpha`` labels the last band alpha, as for ``_save_geotif``.
+
+    The export writes temporary files of about the raster's size in the
+    output's folder and removes them; GDAL's block cache is limited to
+    COG_GDAL_CACHE_BYTES meanwhile.
     """
     import morecantile
     from rio_cogeo.cogeo import cog_translate
@@ -187,7 +194,7 @@ def _save_cog(raster: Raster, path: str | Path, alpha=False, web_optimized=True)
         count=raster.channels,
         dtype=data.dtype,
         transform=raster.georef,
-        compress="DEFLATE",
+        tiled=True,
     )
     if has_crs:
         profile["crs"] = raster.crs
@@ -214,22 +221,33 @@ def _save_cog(raster: Raster, path: str | Path, alpha=False, web_optimized=True)
     # uncovered pixels. JPEG cannot keep either, so rio-cogeo masks them.
     add_mask = web_optimized and np.isnan(raster.nodata) and not alpha
 
-    with MemoryFile() as mem:
-        with mem.open(**profile) as tmp:
-            _write_bands_in_windows(tmp, data)
-            if add_mask:
-                # rio-cogeo tracks which reprojected pixels the source covers
-                # only for a source with a mask or alpha band.
-                tmp.write_mask(True)
-        with mem.open() as tmp:
-            cog_translate(
-                tmp,
-                path,
-                cog_profile,
-                tms=morecantile.tms.get("WebMercatorQuad") if web_optimized else None,
-                add_mask=add_mask,
-                in_memory=True,
-            )
+    # The source and rio-cogeo's intermediate file are kept on disk next to
+    # the output, so the export holds little in memory beyond the raster.
+    fd, source = tempfile.mkstemp(suffix=".tif", dir=Path(path).parent)
+    os.close(fd)
+    try:
+        with rasterio.Env(GDAL_CACHEMAX=COG_GDAL_CACHE_BYTES):
+            with rasterio.open(source, "w", **profile) as tmp:
+                _write_bands_in_windows(tmp, data)
+                if add_mask:
+                    # rio-cogeo tracks which reprojected pixels the source
+                    # covers only for a source with a mask or alpha band.
+                    tmp.write_mask(True)
+            with rasterio.open(source) as tmp:
+                cog_translate(
+                    tmp,
+                    path,
+                    cog_profile,
+                    tms=(
+                        morecantile.tms.get("WebMercatorQuad")
+                        if web_optimized
+                        else None
+                    ),
+                    add_mask=add_mask,
+                    in_memory=False,
+                )
+    finally:
+        os.remove(source)
 
     return True
 
