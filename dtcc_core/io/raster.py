@@ -136,7 +136,7 @@ def _save_geotif(
     band is, whatever the band count. A CRS of "" or "None" (how the loader
     records a file without one) is not written. With ``cog=True`` the raster
     is written by ``_save_cog`` instead, with ``alpha``, ``web_optimized`` and
-    ``in_memory``; those two are ignored otherwise.
+    ``in_memory``; ``web_optimized`` and ``in_memory`` are ignored otherwise.
     """
     if cog:
         return _save_cog(
@@ -190,11 +190,16 @@ def _save_cog(
     Otherwise the raster keeps its grid and is compressed with DEFLATE.
     ``alpha`` labels the last band alpha, as for ``_save_geotif``.
 
-    The export makes two uncompressed copies of the raster, the second with
-    overviews, and removes them when it ends. They are temporary files in the
-    output's folder, or with ``in_memory=True`` they are held in memory and
-    nothing but the output is written to disk. GDAL's block cache is limited
-    to COG_GDAL_CACHE_BYTES meanwhile.
+    The raster is first written to an uncompressed, tiled source file.
+    rio-cogeo copies that to an uncompressed intermediate file on the output's
+    grid, builds overviews in it, and compresses it into the output. With
+    ``in_memory=False`` the source and intermediate are temporary files in the
+    output's folder, together about twice the raster's size; with
+    ``in_memory=True`` they are held in GDAL's in-memory file system instead,
+    and only the output is written to disk. Both are removed when the export
+    ends, whether or not it succeeds. GDAL's block cache is limited to
+    COG_GDAL_CACHE_BYTES during the export, and the caller's limit is restored
+    after it.
     """
     import morecantile
     from rio_cogeo.cogeo import cog_translate
