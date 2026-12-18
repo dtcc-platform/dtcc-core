@@ -93,11 +93,14 @@ def test_load_multiple(data_dir, test_raster_paths):
 
 # GeoTIFF writer
 
+import subprocess
+import sys
 import tracemalloc
 
 import rasterio
 from affine import Affine
 from rasterio.enums import ColorInterp, MaskFlags
+from rasterio.env import get_gdal_config
 
 from dtcc_core.io import raster as raster_io
 from dtcc_core.model import Raster
@@ -325,3 +328,353 @@ def test_merging_tiles_with_different_nodata_warns(tmp_path, caplog):
     merged = io.load_raster(paths)
     assert merged.nodata == -9999.0
     assert "nodata" in caplog.text and "b.tif" in caplog.text
+
+
+# Cloud-optimized GeoTIFF writer
+
+
+def assert_valid_cog(path):
+    from rio_cogeo.cogeo import cog_validate
+
+    is_valid, errors, _ = cog_validate(path, quiet=True)
+    assert is_valid, errors
+
+
+def sweref(data, **kwargs):
+    return georeferenced(data, crs="EPSG:3006", **kwargs)
+
+
+def dem(shape=(64, 48)):
+    return np.linspace(0.0, 300.0, np.prod(shape), dtype=np.float32).reshape(shape)
+
+
+def test_cog_keeps_dem_values_grid_and_nodata(tmp_path):
+    data = dem()
+    data[:8, :8] = -9999.0
+    path = tmp_path / "dem.cog.tif"
+    sweref(data, nodata=-9999.0).save(path, web_optimized=False)
+    assert_valid_cog(path)
+    with rasterio.open(path) as src:
+        assert src.crs.to_epsg() == 3006
+        assert src.transform == Affine(0.5, 0.0, 672500.0, 0.0, -0.5, 6577500.0)
+        assert src.mask_flag_enums == ([MaskFlags.nodata],)
+    loaded = io.load_raster(path)
+    np.testing.assert_array_equal(loaded.data, data)
+    assert loaded.nodata == -9999.0
+
+
+@pytest.mark.parametrize("shape", [(64, 48), (64, 48, 3)])
+def test_cog_round_trips_band_layout(tmp_path, shape):
+    data = samples(shape)
+    path = tmp_path / "out.cog.tif"
+    sweref(data).save(path, web_optimized=False)
+    assert_valid_cog(path)
+    np.testing.assert_array_equal(io.load_raster(path).data, data)
+
+
+def test_cog_keeps_the_alpha_band(tmp_path):
+    data = samples((64, 48, 4))
+    path = tmp_path / "rgba.cog.tif"
+    sweref(data).save(path, alpha=True, web_optimized=False)
+    assert_valid_cog(path)
+    with rasterio.open(path) as src:
+        assert src.count == 4
+        assert src.colorinterp[-1] == ColorInterp.alpha
+        np.testing.assert_array_equal(src.read(4), data[..., 3])
+
+
+@pytest.mark.filterwarnings("error:'web_optomized' option is deprecated")
+def test_web_optimized_cog_is_masked_web_mercator(tmp_path):
+    path = tmp_path / "web.cog.tif"
+    sweref(samples((64, 48, 3))).save(path)
+    assert_valid_cog(path)
+    with rasterio.open(path) as src:
+        assert src.crs.to_epsg() == 3857
+        assert src.count == 3
+        assert src.mask_flag_enums[0] == [MaskFlags.per_dataset]
+        mask = src.dataset_mask() > 0
+        assert mask.any() and not mask.all()
+        assert not (src.read() == 0).all(axis=0)[mask].any()
+
+
+def test_web_optimized_cog_refuses_non_uint8_data(tmp_path):
+    path = tmp_path / "dem.cog.tif"
+    with pytest.raises(RuntimeError, match="uint8"):
+        sweref(dem()).save(path)
+    assert not path.exists()
+
+
+@pytest.mark.parametrize(
+    "bands, alpha, hint",
+    [
+        (2, False, "web_optimized=False"),
+        (2, True, "web_optimized=False"),
+        (4, False, "alpha=True"),
+    ],
+    ids=["gray_alpha_unlabelled", "gray_alpha", "rgba_unlabelled"],
+)
+def test_web_optimized_cog_refuses_band_counts_its_codec_cannot_take(
+    tmp_path, bands, alpha, hint
+):
+    with pytest.raises(ValueError, match=f"not {bands}.*{hint}"):
+        sweref(samples((64, 48, bands))).save(tmp_path / "out.cog.tif", alpha=alpha)
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("crs", ["", "None"])
+def test_web_optimized_cog_refuses_a_raster_without_crs(tmp_path, crs):
+    path = tmp_path / "out.cog.tif"
+    with pytest.raises(RuntimeError, match="CRS"):
+        georeferenced(samples((64, 48, 3)), crs=crs).save(path)
+    assert not path.exists()
+
+
+def test_cog_without_crs_keeps_its_grid(tmp_path):
+    data = dem()
+    path = tmp_path / "dem.cog.tif"
+    georeferenced(data).save(path, web_optimized=False)
+    assert_valid_cog(path)
+    with rasterio.open(path) as src:
+        assert src.crs is None
+        assert src.transform == Affine(0.5, 0.0, 672500.0, 0.0, -0.5, 6577500.0)
+    np.testing.assert_array_equal(io.load_raster(path).data, data)
+
+
+@pytest.mark.parametrize("name", ["out.COG.TIF", "out.Cog.tif", "out.cog.TIF"])
+def test_cog_suffix_matches_whatever_its_case(tmp_path, name):
+    path = tmp_path / name
+    sweref(samples((64, 48, 3))).save(path)
+    assert_valid_cog(path)
+    with rasterio.open(path) as src:
+        assert src.crs.to_epsg() == 3857
+
+
+@pytest.mark.parametrize(
+    "data, options",
+    [(samples((64, 48, 3)), {}), (dem(), {"web_optimized": False})],
+    ids=["web_rgb", "dem"],
+)
+def test_cog_flag_on_tif_path_writes_the_same_cog(tmp_path, data, options):
+    raster = sweref(data)
+    flagged, suffixed = tmp_path / "flag.tif", tmp_path / "suffix.cog.tif"
+    raster.save(flagged, cog=True, **options)
+    raster.save(suffixed, **options)
+    assert_valid_cog(flagged)
+    with rasterio.open(flagged) as a, rasterio.open(suffixed) as b:
+        assert a.profile == b.profile
+        np.testing.assert_array_equal(a.read(), b.read())
+
+
+def test_cog_writes_a_single_band_without_copying_it(tmp_path, monkeypatch):
+    data = dem((1024, 1024))  # 4 MiB of float32
+    monkeypatch.setattr(raster_io, "WRITE_STRIP_BYTES", 256 * 1024)
+    raster = sweref(data)
+    tracemalloc.start()
+    try:
+        tracemalloc.reset_peak()
+        raster.save(tmp_path / "out.cog.tif", web_optimized=False)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    # A whole-band copy alone is data.nbytes.
+    assert peak < data.nbytes
+    assert_valid_cog(tmp_path / "out.cog.tif")
+
+
+# Exports a 6000 x 6000 raster in a fresh process and prints how far the save
+# raised the peak resident memory, in MiB. "rgb" is a web-optimized uint8 RGB
+# raster (103 MiB), "dem" a float32 DEM with nodata kept on its grid
+# (137 MiB). A small save first keeps one-time setup (imports, GDAL and PROJ
+# initialisation, about 90 MiB) out of the measurement.
+CHILD_EXPORT = """
+import resource, sys
+import numpy as np
+import morecantile, rio_cogeo.cogeo, rio_cogeo.profiles
+from affine import Affine
+from dtcc_core.model import Raster
+
+kind, path = sys.argv[1:3]
+n = 6000
+rng = np.random.default_rng(0)
+data = np.empty((n, n, 3) if kind == "rgb" else (n, n), np.uint8 if kind == "rgb" else np.float32)
+for r in range(0, n, 250):
+    y, x = np.mgrid[r : r + 250, 0:n].astype(np.float32)
+    if kind == "rgb":
+        base = (np.sin(x / 300) + np.cos(y / 200)) * 60 + 128
+        for b in range(3):
+            data[r : r + 250, :, b] = np.clip(base + b * 10 + rng.normal(0, 8, x.shape), 0, 255)
+    else:
+        data[r : r + 250] = np.sin(x / 500) * 20 + y / 100 + rng.normal(0, 0.2, x.shape)
+options = {}
+if kind == "dem":
+    data[:100, :100] = -9999
+    options = {"nodata": -9999.0}
+raster = Raster(
+    data=data,
+    georef=Affine(0.5, 0.0, 672500.0, 0.0, -0.5, 6577500.0),
+    crs="EPSG:3006",
+    **options,
+)
+georef = Affine(0.5, 0.0, 672500.0, 0.0, -0.5, 6577500.0)
+warm_up = Raster(data=data[:64, :64].copy(), georef=georef, crs="EPSG:3006", **options)
+warm_up.save(path + ".warm.cog.tif", web_optimized=kind == "rgb")
+scale = 2**20 if sys.platform == "darwin" else 2**10
+before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+raster.save(path, web_optimized=kind == "rgb")
+after = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+print((after - before) / scale)
+"""
+
+
+def run_cog_export_in_child(tmp_path, kind):
+    # Without coverage tracing the child, and with a GDAL cache limit as large
+    # as a big machine's default (5% of RAM).
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("COV_CORE_", "COVERAGE_"))
+    }
+    env["GDAL_CACHEMAX"] = "1024"
+    result = subprocess.run(
+        [sys.executable, "-c", CHILD_EXPORT, kind, str(tmp_path / "out.cog.tif")],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return float(result.stdout.strip().splitlines()[-1])
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no resource module")
+@pytest.mark.parametrize("kind", ["rgb", "dem"])
+def test_cog_export_memory_is_bounded(tmp_path, kind):
+    # With its copies in memory and GDAL's cache uncapped the export added
+    # 521-801 MiB here; with them on disk and the cache capped, 92-210 MiB.
+    extra_mib = run_cog_export_in_child(tmp_path, kind)
+    assert extra_mib < 350
+
+
+def sweref_rgb():
+    return samples((64, 48, 3))
+
+
+@pytest.mark.parametrize(
+    "data, options",
+    [(sweref_rgb, {}), (dem, {"web_optimized": False})],
+    ids=["web_rgb_with_mask", "dem"],
+)
+def test_cog_leaves_only_the_output_file(tmp_path, data, options):
+    sweref(data()).save(tmp_path / "out.cog.tif", **options)
+    assert [p.name for p in tmp_path.iterdir()] == ["out.cog.tif"]
+
+
+def test_cog_removes_its_temporary_file_when_translation_fails(tmp_path, monkeypatch):
+    def fail(*args, **kwargs):
+        raise RuntimeError("translate failed")
+
+    monkeypatch.setattr("rio_cogeo.cogeo.cog_translate", fail)
+    with pytest.raises(RuntimeError, match="translate failed"):
+        sweref(dem()).save(tmp_path / "out.cog.tif", web_optimized=False)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_cog_relative_path_writes_in_the_working_directory(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    sweref(dem()).save("out.cog.tif", web_optimized=False)
+    assert [p.name for p in tmp_path.iterdir()] == ["out.cog.tif"]
+    assert_valid_cog(tmp_path / "out.cog.tif")
+
+
+@pytest.mark.parametrize(
+    "env_options", [{}, {"GDAL_CACHEMAX": 300 * 1024**2}], ids=["inherited", "set"]
+)
+def test_cog_export_keeps_the_callers_gdal_cache_limit(tmp_path, env_options):
+    with rasterio.Env(**env_options):
+        limit = get_gdal_config("GDAL_CACHEMAX")
+        sweref(dem()).save(tmp_path / "out.cog.tif", web_optimized=False)
+        assert get_gdal_config("GDAL_CACHEMAX") == limit
+
+
+def test_cog_leaves_no_mask_file_when_gdal_writes_external_masks(tmp_path):
+    # GDAL before 3.9 writes masks to .msk files by default.
+    with rasterio.Env(GDAL_TIFF_INTERNAL_MASK=False):
+        sweref(sweref_rgb()).save(tmp_path / "out.cog.tif")
+    assert [p.name for p in tmp_path.iterdir()] == ["out.cog.tif"]
+    with rasterio.open(tmp_path / "out.cog.tif") as src:
+        assert src.mask_flag_enums[0] == [MaskFlags.per_dataset]
+
+
+def sweref_rgba():
+    return samples((64, 48, 4))
+
+
+IN_MEMORY_CASES = pytest.mark.parametrize(
+    "data, options",
+    [
+        (sweref_rgb, {}),
+        (sweref_rgba, {"alpha": True}),
+        (dem, {"web_optimized": False}),
+    ],
+    ids=["web_rgb_with_mask", "web_rgba", "dem"],
+)
+
+
+@IN_MEMORY_CASES
+def test_cog_in_memory_writes_no_temporary_file(tmp_path, data, options, monkeypatch):
+    import rio_cogeo.cogeo
+
+    translate = rio_cogeo.cogeo.cog_translate
+    calls = []
+
+    def watched(*args, **kwargs):
+        calls.append(([p.name for p in tmp_path.iterdir()], kwargs["in_memory"]))
+        return translate(*args, **kwargs)
+
+    monkeypatch.setattr(rio_cogeo.cogeo, "cog_translate", watched)
+    sweref(data()).save(tmp_path / "out.cog.tif", in_memory=True, **options)
+    assert calls == [([], True)]
+    assert [p.name for p in tmp_path.iterdir()] == ["out.cog.tif"]
+
+
+@IN_MEMORY_CASES
+def test_cog_in_memory_writes_the_same_cog_as_on_disk(tmp_path, data, options):
+    raster = sweref(data())
+    memory, disk = tmp_path / "memory.cog.tif", tmp_path / "disk.cog.tif"
+    raster.save(memory, in_memory=True, **options)
+    raster.save(disk, **options)
+    assert_valid_cog(memory)
+    with rasterio.open(memory) as a, rasterio.open(disk) as b:
+        assert a.profile == b.profile
+        assert a.mask_flag_enums == b.mask_flag_enums
+        np.testing.assert_array_equal(a.read(), b.read())
+        np.testing.assert_array_equal(a.dataset_mask(), b.dataset_mask())
+
+
+def test_cog_flag_on_tif_path_passes_in_memory_on(tmp_path):
+    raster = sweref(dem())
+    raster.save(tmp_path / "flag.tif", cog=True, web_optimized=False, in_memory=True)
+    assert_valid_cog(tmp_path / "flag.tif")
+    assert [p.name for p in tmp_path.iterdir()] == ["flag.tif"]
+
+
+def test_cog_export_prints_no_progress(tmp_path, capfd):
+    sweref(sweref_rgb()).save(tmp_path / "out.cog.tif")
+    err = capfd.readouterr().err
+    assert "Reading input" not in err
+    assert "Writing output" not in err
+
+
+def test_cog_source_file_is_named_after_the_output(tmp_path, monkeypatch):
+    import rio_cogeo.cogeo
+
+    translate = rio_cogeo.cogeo.cog_translate
+    names = []
+
+    def watched(src, *args, **kwargs):
+        names.append(Path(src.name).name)
+        return translate(src, *args, **kwargs)
+
+    monkeypatch.setattr(rio_cogeo.cogeo, "cog_translate", watched)
+    sweref(dem()).save(tmp_path / "out.cog.tif", web_optimized=False)
+    [name] = names
+    assert name.startswith("out.cog.tif.") and name.endswith(".tmp.tif")

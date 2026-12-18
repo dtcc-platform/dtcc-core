@@ -75,9 +75,9 @@ def info_pointcloud(path: [str | Path]) -> dict:
         raise ValueError(f"Path {path} does not exist")
     if not path.is_file():
         raise ValueError(f"Path {path} is not a file")
-    if path.suffix in [".las", ".laz"]:
+    if path.suffix.lower() in [".las", ".laz"]:
         info = _las_pointcloud_info(path)
-    elif path.suffix in [".csv", ".txt"]:
+    elif path.suffix.lower() in [".csv", ".txt"]:
         info = _csv_pointcloud_info(path)
     else:
         raise ValueError(f"File {path} is not a supported pointcloud format")
