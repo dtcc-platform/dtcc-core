@@ -517,12 +517,45 @@ def save(raster: Raster, path, **kwargs):
     """
     Save a `Raster` object to a file.
 
+    The format follows the path's extension, whatever its case: ``.tif``
+    (GeoTIFF), ``.cog.tif`` (cloud-optimized GeoTIFF), ``.png`` or ``.jpg``
+    (with a world file beside it), ``.csv``, ``.json`` or ``.dtcc``. The
+    options below apply only to the formats named; the others do not take
+    them.
+
     Parameters
     ----------
     raster : Raster
         The `Raster` object to save.
-    path : str
-        The path to the output file.
+    path : str or pathlib.Path
+        The path to the output file. Missing folders are created.
+    format : str, optional
+        Write this format, an extension such as ``"tif"`` or ``"cog.tif"``,
+        whatever the path's extension.
+    alpha : bool, optional
+        ``.tif`` and ``.cog.tif``. Label the last band alpha, for a raster with
+        2 bands (gray, alpha) or 4 (red, green, blue, alpha). In a web
+        optimized COG it also selects WebP compression, which keeps the alpha
+        band, instead of JPEG. Default False.
+    cog : bool, optional
+        ``.tif``. Write a cloud-optimized GeoTIFF, as ``.cog.tif`` does.
+        Default False.
+    web_optimized : bool, optional
+        Cloud-optimized GeoTIFFs (``.cog.tif``, or ``.tif`` with ``cog=True``).
+        True reprojects to EPSG:3857 web mercator tiles compressed with JPEG,
+        or WebP with ``alpha=True``, for imagery shown on web maps; it needs
+        uint8 data and a CRS. False keeps the raster's grid, data type and
+        values and compresses with DEFLATE, as elevation and other measured
+        data need. Default True.
+    in_memory : bool, optional
+        Cloud-optimized GeoTIFFs. The export makes two uncompressed temporary
+        copies of the raster, together about twice its size. False writes them
+        as temporary files in the output's folder; True holds them in memory,
+        for when that folder cannot take them and memory is plentiful.
+        Default False.
+    validate_schema : bool, optional
+        ``.dtcc``. Check the model against its schema before saving.
+        Default True.
     """
 
     path = Path(path)
