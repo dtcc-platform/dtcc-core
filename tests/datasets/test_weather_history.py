@@ -700,12 +700,11 @@ def test_smhi_uses_position_history_to_rule_out_distant_stations(server):
     assert station_urls == [f"{SMHI}/parameter/1/station/30.json"]
 
 
-@pytest.mark.parametrize("catalogue_distance", [17_000, 25_000])
-def test_smhi_finds_relocated_station_from_its_position_history(
-    server, catalogue_distance
-):
+def _move_station_30(server, catalogue_distance, old_distance=1_000):
+    """Put station 30's catalogue position catalogue_distance north of the query,
+    and its position history old_distance north of it."""
     geod = Geod(ellps="WGS84")
-    old_lon, old_lat, _ = geod.fwd(18.05, 59.34, 0, 1_000)
+    old_lon, old_lat, _ = geod.fwd(18.05, 59.34, 0, old_distance)
     new_lon, new_lat, _ = geod.fwd(18.05, 59.34, 0, catalogue_distance)
     for pid in (1, 3, 4):
         catalog = server[0][f"{SMHI}/parameter/{pid}.json"]
@@ -713,9 +712,133 @@ def test_smhi_finds_relocated_station_from_its_position_history(
         entry.update(longitude=new_lon, latitude=new_lat)
         position = server[0][f"{SMHI}/parameter/{pid}/station/30.json"]["position"][0]
         position.update(longitude=old_lon, latitude=old_lat)
-    selection = history("smhi", max_distance_m=2_000).attributes["selection"]
+
+
+def _station_30_read(server):
+    return any("/station/30.json" in url for url, _ in server[1])
+
+
+@pytest.mark.parametrize(
+    "catalogue_distance, include_historical_locations",
+    [
+        pytest.param(17_000, False, id="within-margin"),
+        pytest.param(25_000, True, id="beyond-margin-full-search"),
+    ],
+)
+def test_smhi_finds_relocated_station_from_its_position_history(
+    server, catalogue_distance, include_historical_locations
+):
+    _move_station_30(server, catalogue_distance)
+    selection = history(
+        "smhi",
+        max_distance_m=2_000,
+        include_historical_locations=include_historical_locations,
+    ).attributes["selection"]
     assert selection["station_id"] == 30
     assert selection["distance_m"] == pytest.approx(1_000)
+
+
+def test_smhi_skips_station_that_moved_beyond_the_margin_by_default(server):
+    # Station 30 once stood 1 km away, but its catalogue position is 25 km away,
+    # beyond max_distance_m plus the 20 km margin.
+    _move_station_30(server, 25_000)
+    selection = history("smhi", max_distance_m=2_000).attributes["selection"]
+    assert selection["station_id"] == 20
+    assert not _station_30_read(server)
+
+
+@pytest.mark.parametrize(
+    "catalogue_distance, include_historical_locations, read",
+    [
+        pytest.param(1_300 + 20_000 - 1, False, True, id="just-inside"),
+        pytest.param(1_300 + 20_000 + 1, False, False, id="just-outside"),
+        pytest.param(1_300 + 20_000 + 1, True, True, id="outside-full-search"),
+    ],
+)
+def test_smhi_margin_decides_which_station_documents_are_read(
+    server, catalogue_distance, include_historical_locations, read
+):
+    # Station 30's position history matches its catalogue position, outside
+    # max_distance_m, so it is never selected; only reading it depends on the margin.
+    _move_station_30(server, catalogue_distance, old_distance=catalogue_distance)
+    selection = history(
+        "smhi",
+        max_distance_m=1_300,
+        include_historical_locations=include_historical_locations,
+    ).attributes["selection"]
+    assert selection["station_id"] == 20
+    assert _station_30_read(server) is read
+
+
+@pytest.mark.parametrize(
+    "include_historical_locations, scope, margin",
+    [
+        (False, "catalogue_positions_with_margin", 20_000),
+        (True, "position_history", None),
+    ],
+)
+def test_smhi_selection_reports_station_search_scope(
+    server, include_historical_locations, scope, margin
+):
+    selection = history(
+        "smhi", include_historical_locations=include_historical_locations
+    ).attributes["selection"]
+    assert selection["spatial_scope"] == scope
+    assert selection["relocation_margin_m"] == margin
+
+
+def test_smhi_margin_uses_the_nearest_catalogue_position(server):
+    # Station 30 once stood 1 km away. Only the temperature catalogue still
+    # lists it 17 km away; the wind catalogues list it 25 km away.
+    _move_station_30(server, 25_000)
+    lon, lat, _ = Geod(ellps="WGS84").fwd(18.05, 59.34, 0, 17_000)
+    catalog = server[0][f"{SMHI}/parameter/1.json"]
+    entry = next(s for s in catalog["station"] if s["key"] == "30")
+    entry.update(longitude=lon, latitude=lat)
+    selection = history("smhi", max_distance_m=2_000).attributes["selection"]
+    assert selection["station_id"] == 30
+
+
+@pytest.mark.parametrize(
+    "longitude",
+    ["east", None, float("nan"), float("inf"), 181.0],
+    ids=["text", "none", "nan", "inf", "out-of-range"],
+)
+def test_smhi_unreadable_catalogue_position_falls_back_to_position_history(
+    server, longitude
+):
+    # Station 30's catalogue lists it 25 km away, beyond the margin, but its
+    # position history puts it 1 km away. An unreadable catalogue position
+    # means the history decides.
+    _move_station_30(server, 25_000)
+    for pid in (1, 3, 4):
+        catalog = server[0][f"{SMHI}/parameter/{pid}.json"]
+        entry = next(s for s in catalog["station"] if s["key"] == "30")
+        entry["longitude"] = longitude
+    result = history("smhi", max_distance_m=2_000, strict_live=True)
+    selection = result.attributes["selection"]
+    assert selection["station_id"] == 30
+    assert selection["excluded_stations"] == []
+    assert result.attributes["upstream_error_count"] == 0
+
+
+@pytest.mark.parametrize(
+    "updates, message",
+    [
+        (
+            {"source": "open_meteo", "include_historical_locations": True},
+            "include_historical_locations applies only to SMHI",
+        ),
+        (
+            {"source": "smhi", "include_historical_locations": "yes"},
+            "include_historical_locations",
+        ),
+    ],
+)
+def test_include_historical_locations_is_validated(server, updates, message):
+    source = updates.pop("source")
+    with pytest.raises(ValueError, match=message):
+        history(source, **updates)
 
 
 def test_smhi_catalogue_time_extent_does_not_hide_position_coverage_gaps(server):

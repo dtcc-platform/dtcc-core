@@ -25,6 +25,10 @@ _PARAMETERS = {
     "wind_direction": (3, "grader", "degrees"),
 }
 _MS = 1_000_000
+# Upper bound on how far an SMHI station has moved from its catalogue position.
+# As of December 2026, the largest move in the metobs position histories is
+# 15.1 km (Eskilstuna A, 96190).
+RELOCATION_MARGIN_M = 20_000
 
 
 def _interval(resource):
@@ -133,6 +137,40 @@ def _periods(station, start, end, client):
     return result
 
 
+def _catalogue_distance(entries, station_id, lon, lat, geod):
+    """Return the shortest distance to a station's catalogue positions.
+
+    Raises ``ValueError`` for a catalogue position that is not a finite WGS84
+    longitude and latitude.
+    """
+    distances = []
+    for items in entries.values():
+        x = float(items[station_id]["longitude"])
+        y = float(items[station_id]["latitude"])
+        if not np.isfinite([x, y]).all() or not -180 <= x <= 180 or not -90 <= y <= 90:
+            raise ValueError("Invalid station catalogue position")
+        distances.append(float(geod.inv(lon, lat, x, y)[2]))
+    return min(distances)
+
+
+def _outside_margin(args, entries, station_id, query):
+    """Return whether to skip a station without reading its position history.
+
+    A station is skipped when its nearest catalogue position is farther than
+    max_distance_m plus RELOCATION_MARGIN_M. No station is skipped with
+    include_historical_locations, or when a catalogue position cannot be read;
+    the station's position history then decides, as for any other station.
+    """
+    if args.include_historical_locations:
+        return False
+    _start, _end, lon, lat, geod = query
+    try:
+        nearest = _catalogue_distance(entries, station_id, lon, lat, geod)
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return False
+    return nearest > args.max_distance_m + RELOCATION_MARGIN_M
+
+
 def _station_failed(args, excluded, errors, station_id, name, exc):
     if args.strict_live:
         raise exc
@@ -212,16 +250,13 @@ def _select(args, client, lon, lat, excluded, errors):
             }
         catalogs[name] = catalog
     common = set.intersection(*(set(items) for items in entries.values()))
+    query = (start, end, lon, lat, geod)
     ranked = []
     for station_id in sorted(common):
+        if _outside_margin(args, entries, station_id, query):
+            continue
         found = _station_documents(
-            args,
-            client,
-            entries,
-            station_id,
-            (start, end, lon, lat, geod),
-            excluded,
-            errors,
+            args, client, entries, station_id, query, excluded, errors
         )
         if found is not None:
             documents, positions, distance = found
@@ -320,6 +355,14 @@ def _build_smhi(args, result, client, lon, lat, errors):
         "requested_wgs84": {"longitude": lon, "latitude": lat},
         "max_distance_m": args.max_distance_m,
         "distance_reference": "maximum_over_requested_interval",
+        "spatial_scope": (
+            "position_history"
+            if args.include_historical_locations
+            else "catalogue_positions_with_margin"
+        ),
+        "relocation_margin_m": (
+            None if args.include_historical_locations else RELOCATION_MARGIN_M
+        ),
         "excluded_stations": [],
     }
     result.attributes["selection"] = selection
