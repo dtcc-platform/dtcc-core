@@ -12,6 +12,7 @@ from pydantic import (
     Field,
     FiniteFloat,
     PrivateAttr,
+    StrictBool,
     ValidationError,
     field_validator,
     model_validator,
@@ -193,6 +194,15 @@ class WeatherHistoryDatasetArgs(_WeatherHistoryQueryArgs):
     max_days: int = Field(3660, gt=0)
     max_observations: int = Field(2_000_000, gt=0)
     chunk_days: int = Field(31, ge=1, le=366)
+    include_historical_locations: StrictBool = Field(
+        False,
+        description=(
+            "SMHI only: read the position history of every station with data "
+            "for the requested parameters and dates, instead of only stations "
+            "whose catalogue position is within max_distance_m plus a 20 km "
+            "relocation margin"
+        ),
+    )
 
     @field_validator("start", "end", mode="before")
     @classmethod
@@ -212,6 +222,8 @@ class WeatherHistoryDatasetArgs(_WeatherHistoryQueryArgs):
             raise ValueError("Expected start < end")
         if duration > self.max_days * 86_400_000_000_000:
             raise ValueError("Historical weather exceeded max_days")
+        if self.source != "smhi" and self.include_historical_locations:
+            raise ValueError("include_historical_locations applies only to SMHI")
         return self
 
     @model_validator(mode="wrap")
