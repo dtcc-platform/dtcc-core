@@ -443,3 +443,19 @@ def test_cog_flag_on_tif_path_writes_the_same_cog(tmp_path, data, options):
     with rasterio.open(flagged) as a, rasterio.open(suffixed) as b:
         assert a.profile == b.profile
         np.testing.assert_array_equal(a.read(), b.read())
+
+
+def test_cog_writes_a_single_band_without_copying_it(tmp_path, monkeypatch):
+    data = dem((1024, 1024))  # 4 MiB of float32
+    monkeypatch.setattr(raster_io, "WRITE_STRIP_BYTES", 256 * 1024)
+    raster = sweref(data)
+    tracemalloc.start()
+    try:
+        tracemalloc.reset_peak()
+        raster.save(tmp_path / "out.cog.tif", web_optimized=False)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    # A whole-band copy alone is data.nbytes.
+    assert peak < data.nbytes
+    assert_valid_cog(tmp_path / "out.cog.tif")

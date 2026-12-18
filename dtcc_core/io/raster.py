@@ -216,10 +216,7 @@ def _save_cog(raster: Raster, path: str | Path, alpha=False, web_optimized=True)
 
     with MemoryFile() as mem:
         with mem.open(**profile) as tmp:
-            if raster.channels == 1:
-                tmp.write(data, 1)
-            else:
-                _write_bands_in_windows(tmp, data)
+            _write_bands_in_windows(tmp, data)
             if add_mask:
                 # rio-cogeo tracks which reprojected pixels the source covers
                 # only for a source with a mask or alpha band.
@@ -238,6 +235,9 @@ def _save_cog(raster: Raster, path: str | Path, alpha=False, web_optimized=True)
 
 
 def _write_bands_in_windows(dst, data):
+    # (height, width) data is one band.
+    if data.ndim == 2:
+        data = data[..., np.newaxis]
     height, width, channels = data.shape
     pixel_bytes = channels * data.dtype.itemsize
     cols = max(1, min(width, WRITE_STRIP_BYTES // pixel_bytes))
