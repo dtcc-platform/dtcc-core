@@ -452,6 +452,65 @@ def test_smhi_default_sweref_point_and_bounds_select_same_station(server):
         )
 
 
+def test_point_crs_must_match_request_crs(server):
+    wgs84_point = Point(x=18.05, y=59.34)
+    wgs84_point.transform.srs = "EPSG:4326"
+    with pytest.raises(ValueError, match="conflicts with crs"):
+        datasets.weather_history(
+            source="open_meteo",
+            location=wgs84_point,
+            start="2020-01-01",
+            end="2020-01-02",
+        )
+    with pytest.raises(ValueError, match="conflicts with crs"):
+        datasets.weather_history.availability(
+            source="smhi", location=wgs84_point, max_distance_m=5_000
+        )
+    bad_point = Point(x=18.05, y=59.34)
+    bad_point.transform.srs = "not-a-crs"
+    with pytest.raises(ValueError, match="Invalid Point CRS"):
+        history(location=bad_point)
+    assert not server[1]
+
+    matched = history(location=wgs84_point, crs="epsg:4326")
+    assert matched.attributes["crs"] == "EPSG:4326"
+
+
+def test_smhi_latest_period_accepts_request_ending_one_hour_after_last_reading(server):
+    last_reading = START + 12 * 3_600_000
+    for pid in (1, 3, 4):
+        catalog = server[0][f"{SMHI}/parameter/{pid}.json"]
+        next(s for s in catalog["station"] if s["key"] == "20")["to"] = last_reading
+        station = server[0][f"{SMHI}/parameter/{pid}/station/20.json"]
+        station["position"][0]["to"] = last_reading + 20 * 60_000
+        station["period"] = [
+            p for p in station["period"] if p["key"] == "latest-months"
+        ]
+        server[0][f"{SMHI}/parameter/{pid}/station/20/period/latest-months.json"][
+            "to"
+        ] = last_reading
+
+    result = history(
+        "smhi",
+        end="2020-01-01T13:00",
+        max_distance_m=2_000,
+        strict_live=True,
+    )
+    assert result.attributes["selection"]["station_id"] == 20
+    assert result.attributes["coverage_complete"]
+    assert len(result[("smhi:20", "air_temperature")]) == 13
+
+    past_latest = history("smhi", end="2020-01-01T13:00:01", max_distance_m=2_000)
+    assert past_latest.attributes["selection"]["status"] == "no_matching_station"
+
+    for pid in (1, 3, 4):
+        server[0][f"{SMHI}/parameter/{pid}/station/20/period/latest-months.json"][
+            "to"
+        ] = last_reading - 1000
+    missing_last = history("smhi", end="2020-01-01T13:00", max_distance_m=2_000)
+    assert missing_last.attributes["selection"]["status"] == "no_matching_station"
+
+
 @pytest.mark.parametrize("coverage", ["catalog", "period"])
 def test_smhi_requires_temporal_coverage_for_every_parameter(server, coverage):
     if coverage == "catalog":
@@ -638,7 +697,7 @@ def test_smhi_bad_station_is_excluded_without_failing_selection(
     if problem == "http_503":
         server[0][url] = Response(b"", status=503)
     else:
-        # Live station 53430 has overlapping positions at different coordinates.
+        # Parameter 4 lists an extra overlapping position absent from parameters 1 and 3.
         position = server[0][url]["position"][0]
         server[0][url]["position"].append(
             {**position, "from": START, "longitude": 18.3, "latitude": 59.6}
@@ -652,6 +711,60 @@ def test_smhi_bad_station_is_excluded_without_failing_selection(
     assert result.attributes["upstream_error_count"] == 1
     with pytest.raises(DatasetUpstreamError):
         history("smhi", strict_live=True)
+
+
+def test_smhi_overlapping_positions_within_radius_are_accepted(server):
+    overlap_start = START + 12 * 3_600_000
+    geod = Geod(ellps="WGS84")
+    moved_lon, moved_lat, _ = geod.fwd(18.06, 59.35, 90, 120)
+    for pid in (1, 3, 4):
+        station = server[0][f"{SMHI}/parameter/{pid}/station/20.json"]
+        first = station["position"][0]
+        station["position"].append(
+            {
+                **first,
+                "from": overlap_start,
+                "longitude": moved_lon,
+                "latitude": moved_lat,
+            }
+        )
+    expected_max = max(
+        geod.inv(18.05, 59.34, 18.06, 59.35)[2],
+        geod.inv(18.05, 59.34, moved_lon, moved_lat)[2],
+    )
+
+    result = history("smhi", max_distance_m=5_000, strict_live=True)
+    selection = result.attributes["selection"]
+    assert selection["station_id"] == 20
+    assert len(selection["position_history"]) == 2
+    assert selection["distance_m"] == pytest.approx(expected_max)
+    assert result.attributes["coverage_complete"]
+    assert not result.attributes["partial_result"]
+    assert result.attributes["upstream_error_count"] == 0
+
+    table = result.to_dataframe()
+    temp = table[table["parameter"] == "air_temperature"]
+    assert temp["x"].iloc[:12].tolist() == [18.06] * 12
+    assert temp["x"].iloc[12:].isna().all()
+    assert temp["y"].iloc[12:].isna().all()
+
+    too_close = history("smhi", max_distance_m=expected_max - 10)
+    assert too_close.attributes["selection"]["status"] == "no_matching_station"
+    assert too_close.attributes["upstream_error_count"] == 0
+
+    avail = datasets.weather_history.availability(
+        source="smhi",
+        location=(18.05, 59.34),
+        crs="EPSG:4326",
+        max_distance_m=5_000,
+        parameters="air_temperature",
+        strict_live=True,
+        cache_ttl_s=0,
+    )
+    assert avail["complete"] and not avail["upstream_errors"]
+    assert 20 in [
+        c["station_id"] for c in avail["parameters"]["air_temperature"]["candidates"]
+    ]
 
 
 def test_smhi_failed_nearby_station_does_not_claim_no_station(server):

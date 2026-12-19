@@ -1165,12 +1165,13 @@ LABELLED_ALPHA = {
     "descriptor export",
     "descriptor publish",
     "save with alpha",
+    "canonical package supplement",
 }
 
 
 @pytest.mark.parametrize("name", TIFF_PATHS, ids=list(TIFF_PATHS))
 def test_every_tiff_path_keeps_the_rgba_pixels(server, tmp_path, name):
-    # Generic paths write band 4 without an alpha label: a documented limitation.
+    # Legacy packages and plain save write band 4 without an alpha label.
     serve_black_and_gap(server, tmp_path)
     raster = call(bounds=TWO_CELLS)
     data = raster.data

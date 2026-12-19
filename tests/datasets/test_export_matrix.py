@@ -24,6 +24,7 @@ from urllib.parse import parse_qsl, urlsplit
 import geopandas as gpd
 import httpx2
 import numpy as np
+import pygltflib
 import pytest
 from affine import Affine
 from rasterio.io import MemoryFile
@@ -46,7 +47,12 @@ from dtcc_core.model import (
     exchange,
 )
 from tests.datasets.export_fixtures import BOUNDS as GRID_BOUNDS
-from tests.datasets.export_fixtures import PRODUCTS, SMOKE
+from tests.datasets.export_fixtures import (
+    PRODUCTS,
+    SMOKE,
+    SMOKE_WGS84,
+    vgr_http_client,
+)
 
 SMHI = Path(__file__).parent / "fixtures" / "smhi"
 CANONICAL_MODEL = "artifacts/model.dtcc"
@@ -56,6 +62,7 @@ VIOLATION_MESSAGES = {
     "translation_only_root_transform": "translation",
     "flat_in_exported_frame": "flat",
     "crs_resolvable": "source CRS",
+    "projected_metre_crs": "projected CRS in metres",
 }
 VOLUME_SKIP = (
     "the city_volume_mesh producer needs the optional `volume` extra "
@@ -468,7 +475,7 @@ def _smoke(product, label="populated", **more):
         "smoke",
         product,
         label,
-        bounds=GRID_BOUNDS,
+        bounds=more.pop("bounds", GRID_BOUNDS),
         arguments={**SMOKE_ARGUMENTS, **more.pop("arguments", {})},
         watch=SMOKE_WATCH[product],
         **more,
@@ -617,6 +624,14 @@ CASES = [
         for preset in ("buses", "trams", "trains", "metros", "ferries")
     ],
     Case(
+        "healthcare_facilities",
+        bounds=GRID_BOUNDS,
+        sources={
+            "dtcc_core.io.data.healthcare_facilities.http_client": vgr_http_client
+        },
+        check=lambda result: len(result.facilities()) == 2,
+    ),
+    Case(
         "deso",
         arguments={"statistics": ["population"]},
         sources={
@@ -650,6 +665,13 @@ CASES = [
     _smoke("slice", arguments={"crs": None}, **CRS_NONE),
     _smoke("streamlines"),
     _smoke("streamlines", arguments={"crs": None}, **CRS_NONE),
+    _smoke(
+        "streamlines",
+        "wgs84",
+        bounds=SMOKE_WGS84["bounds"],
+        arguments={"crs": "EPSG:4326"},
+        violates="projected_metre_crs",
+    ),
     Case(
         "orthophoto",
         "raster",
@@ -856,7 +878,9 @@ def _assert_artifacts(package, fmt=None):
             assert artifact.media_type == DatasetDescriptor.format_media_type(expected)
             assert artifact.derived_from == CANONICAL_MODEL
             assert (artifact.crs == "EPSG:4326") == (expected == "geojson")
-            assert (artifact.placement is not None) == (expected in {"png", "tif"})
+            assert (artifact.placement is not None) == (
+                expected in {"png", "tif", "glb"}
+            )
         else:
             assert artifact.role == "tile"
             assert artifact.media_type
@@ -871,7 +895,7 @@ def _assert_equal_artifacts(first, second):
         assert _read(first, artifact.path) == _read(second, artifact.path)
 
 
-def _assert_web_content(package, fmt):
+def _assert_web_content(package, fmt, case):
     [artifact] = [
         a for a in package.artifacts if a.role == "derived" and a.format == fmt
     ]
@@ -883,6 +907,16 @@ def _assert_web_content(package, fmt):
         assert "crs" not in payload
     elif fmt == "png":
         assert content.startswith(b"\x89PNG\r\n\x1a\n")
+    elif fmt == "glb":
+        assert content.startswith(b"glTF\x02\x00\x00\x00")
+        gltf = pygltflib.GLTF2.load_from_bytes(content)
+        [root] = gltf.scenes[gltf.scene].nodes
+        x, y, z = artifact.placement.origin
+        assert gltf.nodes[root].translation == [x, z, -y]
+        if case.tamper is None:  # a tampered result has left the request bounds
+            minx, miny, _, maxx, maxy, _ = artifact.placement.bounds
+            assert case.bounds[0] <= minx <= maxx <= case.bounds[2]
+            assert case.bounds[1] <= miny <= maxy <= case.bounds[3]
     else:
         with MemoryFile(content) as memory, memory.open() as tiff:
             assert tiff.crs is not None
@@ -897,7 +931,7 @@ def test_python_only_temporal_collection_refuses_lossy_export(
     with producing(case, tmp_path, monkeypatch) as run:
         assert len(run.result) == 3
         run.arm()
-        for fmt in (None, "geojson", "png", "tif"):
+        for fmt in (None, "geojson", "png", "tif", "glb"):
             target = tmp_path / "unsupported.dtccpkg"
             with pytest.raises(ValueError, match="unsupported"):
                 run.result.export(target, canonical=True, format=fmt)
@@ -954,7 +988,7 @@ def test_web_format_exports_from_the_result_and_from_its_package(
 
     for exported in (package, original, again):
         _assert_artifacts(exported, None if exported is package else fmt)
-    _assert_web_content(original, fmt)
+    _assert_web_content(original, fmt, case)
     _assert_equal_artifacts(original, again)
     _assert_same_model(result, load_model_package(original.path))
     _assert_same_model(result, load_model_package(again.path))

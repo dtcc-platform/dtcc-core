@@ -251,3 +251,77 @@ def test_loader_reads_missing_crs_as_empty(tmp_path):
     path = tmp_path / "no_crs.tif"
     georeferenced(samples((5, 7))).save(path)
     assert io.load_raster(path).crs == ""
+
+
+# GeoTIFF nodata on load
+
+
+def write_dem(path, data, nodata=None, x0=319000.0):
+    profile = dict(
+        driver="GTiff",
+        height=data.shape[0],
+        width=data.shape[1],
+        count=1,
+        dtype=data.dtype,
+        crs="EPSG:3006",
+        transform=Affine(10.0, 0.0, x0, 0.0, -10.0, 6399040.0),
+    )
+    if nodata is not None:
+        profile["nodata"] = nodata
+    with rasterio.open(path, "w", **profile) as dst:
+        dst.write(data, 1)
+    return path
+
+
+def dem_with_hole():
+    data = np.full((4, 4), 20.0, dtype=np.float32) + np.arange(4, dtype=np.float32)
+    data[:2, :2] = -9999.0
+    return data
+
+
+def test_loader_reads_the_file_nodata(tmp_path):
+    raster = io.load_raster(
+        write_dem(tmp_path / "dem.tif", dem_with_hole(), nodata=-9999.0)
+    )
+    assert raster.nodata == -9999.0
+    valid = raster_io.valid_pixels(raster.data, raster.nodata)
+    assert valid.sum() == 12
+    assert raster.data[valid].mean() == pytest.approx(21.8333, abs=1e-3)
+
+
+def test_loader_keeps_nan_nodata_when_the_file_has_none(tmp_path):
+    raster = io.load_raster(write_dem(tmp_path / "dem.tif", dem_with_hole()))
+    assert np.isnan(raster.nodata)
+
+
+def test_nodata_survives_a_geotiff_round_trip(tmp_path):
+    path = tmp_path / "out.tif"
+    georeferenced(dem_with_hole(), crs="EPSG:3006", nodata=-9999.0).save(path)
+    loaded = io.load_raster(path)
+    assert loaded.nodata == -9999.0
+    np.testing.assert_array_equal(loaded.data, dem_with_hole())
+
+
+def test_merged_tiles_keep_nodata_and_fill_gaps_with_it(tmp_path):
+    # Two 4x2 tiles 10 m apart: the merged 4x5 raster has an empty middle column.
+    tile = np.full((4, 2), 20.0, dtype=np.float32)
+    paths = [
+        write_dem(tmp_path / "a.tif", tile, nodata=-9999.0, x0=319000.0),
+        write_dem(tmp_path / "b.tif", tile, nodata=-9999.0, x0=319030.0),
+    ]
+    merged = io.load_raster(paths)
+    assert merged.data.shape == (4, 5)
+    assert merged.nodata == -9999.0
+    np.testing.assert_array_equal(merged.data[:, 2], -9999.0)
+    assert raster_io.valid_pixels(merged.data, merged.nodata).sum() == 16
+
+
+def test_merging_tiles_with_different_nodata_warns(tmp_path, caplog):
+    tile = np.full((4, 2), 20.0, dtype=np.float32)
+    paths = [
+        write_dem(tmp_path / "a.tif", tile, nodata=-9999.0, x0=319000.0),
+        write_dem(tmp_path / "b.tif", tile, nodata=-1.0, x0=319020.0),
+    ]
+    merged = io.load_raster(paths)
+    assert merged.nodata == -9999.0
+    assert "nodata" in caplog.text and "b.tif" in caplog.text

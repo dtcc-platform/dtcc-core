@@ -31,6 +31,7 @@ class Mesh(MeshProcessingMixin, Geometry):
     """
 
     web_geojson = True
+    web_glb = True
 
     vertices: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=np.float64))
     faces: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=np.int64))

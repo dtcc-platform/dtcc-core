@@ -104,10 +104,14 @@ Datasets have two intentionally different return modes:
 This keeps the Python API ergonomic while giving Atlas and service wrappers a
 download-oriented path.
 
-Important: `DatasetDescriptor.export_to_bytes()` is a single-file helper. For
-multi-file formats such as `xdmf`, services should run the dataset without
-`format`, call `.save()` in a temporary directory, and package every generated
-file. The dtcc-sim service already follows this pattern.
+Important: `DatasetDescriptor.export_to_bytes()` is a single-file helper, so
+a dataset call with a format listed in `multi_file_formats`, such as `xdmf`,
+raises before building instead of returning bytes. `dataset.export(path)` writes a multi-file format with its
+companion files next to `path` and lists them all in the result's `files`.
+Services should run the dataset without `format`, call `.save()` in a
+temporary directory, and package every generated file, or use `export()`.
+The dtcc-sim service already follows this pattern. `publish()` rejects
+multi-file formats.
 
 Bounds
 ------
@@ -178,7 +182,7 @@ Current Built-In Datasets
 | `weather_history` | raw | `TimeSeriesCollection` | Python objects | SMHI nearest common station or Open-Meteo ERA5 history at a tuple, Point, or Bounds center; default CRS is EPSG:3006. See [historical weather](../../docs/datasets/weather-history.md). |
 | `hydrology` | raw | `SensorCollection` | `pb` | SMHI HydroObs latest-day station observations with catchment metadata, units, value timestamps, and quality codes. |
 | `ocean` | raw | `SensorCollection` | `pb` | SMHI OcObs latest-hour station/platform observations with units, period timestamps, quality codes, and parameter metadata. |
-| `deso` | raw | `DeSO` | `pb`, `geojson`, `gpkg` | SCB DeSO statistical areas for 2018/2025 with optional population, household, car, and employment statistics. |
+| `deso` | raw | `DeSO` | `pb`, `geojson`, `gpkg` | SCB DeSO statistical areas for 2018/2025 with optional population, age band, household count and type, car, and employment statistics. Match statistics through 2023 to the 2018 boundaries and statistics from 2024 to the 2025 boundaries. |
 
 Dataset-level `format="geojson"` for `deso`, `calibration_grid`, and
 `smoke` with `product="slice"` or `product="streamlines"` is the model's

@@ -119,14 +119,17 @@ class TimeSeriesCollection(Model, Mapping):
             for index, stamp in enumerate(series.times):
                 point = default_point
                 if positions:
-                    point = next(
-                        (
-                            point
-                            for start, end, point in positions
-                            if start <= stamp < end
-                        ),
-                        default_point,
-                    )
+                    matching = [
+                        point for start, end, point in positions if start <= stamp < end
+                    ]
+                    if not matching:
+                        point = default_point
+                    elif all(
+                        (p.x, p.y) == (matching[0].x, matching[0].y) for p in matching
+                    ):
+                        point = matching[0]
+                    else:
+                        point = None
                 observation = ancillary.get(str(stamp), {})
                 values = series.values[index].reshape(series.num_elements, series.dim)
                 for element in range(series.num_elements):

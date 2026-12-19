@@ -106,8 +106,9 @@ For documented ERA5 coverage, strict mode does not verify server availability.
 `location` accepts `(x, y)`, `(x, y, z)`, a `Point`, or a `Bounds`. Z is ignored.
 Bounds use their horizontal center before reprojection. Coordinates use `crs`,
 which defaults to SWEREF99 TM (`EPSG:3006`), including when `crs=None`. Both APIs
-receive WGS84 longitude/latitude; returned Points use the requested CRS. A Point's
-embedded CRS does not override `crs`. Apply any local affine transform first.
+receive WGS84 longitude/latitude; returned Points use the requested CRS. A Point
+with a non-empty `transform.srs` must match `crs` (a mismatch raises
+`ValueError`). Apply any local affine transform first.
 
 `start` is included and `end` excluded. ISO strings, Python datetimes and NumPy
 datetime64 values follow `TimeSeries` normalization: aware inputs convert to UTC,
@@ -176,11 +177,16 @@ of the parameter catalogues also mark the selection `discovery_failed`.
 
 Selection uses the maximum distance over applicable position-history segments
 across all requested parameters, keeping the radius valid throughout the request.
-Overlapping positions must agree within one metre. Exact ties use numeric station
-ID. Results retain station ID/name, the position at the request's start, WGS84
-coordinates, output-CRS position history and per-segment distances. The reported
-history comes from the first requested parameter in alphabetical order. Readings
-are not interpolated to the query point.
+Stations whose SMHI history lists overlapping positions (for example during a
+relocation) remain eligible when every overlapping position is within
+`max_distance_m`; parameters of the same station must agree on active positions
+within one metre. Coverage checks span the requested whole-hour timestamps inside
+`[start, end)`. Exact ties use numeric station ID. Results retain station ID/name,
+the position at the request's start, WGS84 coordinates, output-CRS position
+history and per-segment distances. The reported history comes from the first
+requested parameter in alphabetical order; in `to_dataframe()`, `x` and `y` are
+left unset at timestamps where overlapping segments list distinct coordinates.
+Readings are not interpolated to the query point.
 
 Corrected archive records replace provisional readings and quality codes at
 overlapping timestamps, including corrected missing readings. Raw quality and

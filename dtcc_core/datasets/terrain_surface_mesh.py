@@ -98,7 +98,7 @@ class TerrainSurfaceMeshDataset(DatasetDescriptor):
         {
             "product": "mesh",
             "canonical": True,
-            "web_formats": ["geojson"],
+            "web_formats": ["geojson", "glb"],
             "constraints": {
                 "geojson": {
                     "arguments": {},

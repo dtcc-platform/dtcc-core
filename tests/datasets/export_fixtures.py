@@ -14,6 +14,7 @@ other products are constructed directly, so no provider is contacted.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import UTC, datetime
 
 import numpy as np
@@ -21,8 +22,10 @@ import rasterio
 from affine import Affine
 
 import dtcc_core.datasets as datasets
+from dtcc_core.builder import building_from_footprint
 from dtcc_core.datasets import attach_dataset_context
 from dtcc_core.datasets.printable_city_tiles import _layout, _realization
+from dtcc_core.io._http import Request, Response
 from dtcc_core.model import (
     Bounds,
     Building,
@@ -34,6 +37,7 @@ from dtcc_core.model import (
     FieldSlice,
     FootprintCollection,
     GeometryType,
+    HealthcareFacilityCollection,
     LineString,
     Mesh,
     MultiLineString,
@@ -213,7 +217,11 @@ def _buildings(variant, directory):
         return BuildingCollection()
     if variant != "populated":
         _unknown(variant)
-    return BuildingCollection(buildings=[_building()])
+    building = _building()
+    # A LOD1 solid, the surface geometry a GLB is meshed from.
+    solid = building_from_footprint(_square(X0, Y0), 12.5)
+    building.add_geometry(solid.get_geometry(GeometryType.LOD1), GeometryType.LOD1)
+    return BuildingCollection(buildings=[building])
 
 
 def _city(variant, directory):
@@ -222,7 +230,11 @@ def _city(variant, directory):
     if variant != "populated":
         _unknown(variant)
     city = City()
-    city.add_building(_building())
+    # A terrain mesh under the LOD1 building, the geometry a GLB writes.
+    faces = np.array([[0, 1, 2], [0, 2, 3]])
+    city.add_terrain(Mesh(vertices=_square(X0 - 25.0, Y0 - 25.0, 100.0), faces=faces))
+    [building] = _buildings("populated", directory).buildings
+    city.add_building(building)
     return city
 
 
@@ -302,14 +314,14 @@ def _volume_mesh(variant, directory):
 
 
 def _point_cloud(variant, directory):
+    """Three classified points."""
     if variant == "empty":
         return PointCloud()
     if variant != "populated":
         _unknown(variant)
-    return PointCloud(
-        points=np.array([[X0, Y0, 1.0], [X0 + 1, Y0, 2.0], [X0, Y0 + 1, 3.0]]),
-        classification=np.array([2, 2, 5], dtype=np.uint8),
-    )
+    points = np.array([[X0, Y0, 1.0], [X0 + 1, Y0, 2.0], [X0, Y0 + 1, 3.0]])
+    classification = np.array([2, 2, 5], dtype=np.uint8)
+    return PointCloud(points=points, classification=classification)
 
 
 def _height_raster(variant, directory):
@@ -407,6 +419,8 @@ def _orthophoto_tiles(variant, directory):
 
 
 SMOKE = dict(bounds=BOUNDS, resolution=4, streamline_count=4, streamline_steps=20)
+# The smoke request in geographic coordinates, which a GLB refuses.
+SMOKE_WGS84 = {**SMOKE, "bounds": (11.98, 57.68, 11.99, 57.69), "crs": "EPSG:4326"}
 
 
 def _smoke(product):
@@ -425,6 +439,8 @@ def _smoke(product):
             return datasets.smoke(product=product, **SMOKE)
         if product != "field" and variant == "crs_resolvable":
             return datasets.smoke(product=product, crs=None, **SMOKE)
+        if product == "streamlines" and variant == "projected_metre_crs":
+            return datasets.smoke(product=product, **SMOKE_WGS84)
         if product == "slice" and variant == "slice_axis":
             return datasets.smoke(product=product, slice_axis="x", **SMOKE)
         if product == "slice" and variant == "translation_only_root_transform":
@@ -450,9 +466,53 @@ VIOLATIONS = {
         "translation_only_root_transform",
         "crs_resolvable",
     },
-    ("smoke", "streamlines"): {"crs_resolvable"},
+    ("smoke", "streamlines"): {"crs_resolvable", "projected_metre_crs"},
     ("calibration_grid", None): {"crs_resolvable"},
 }
+
+VGR_CSV = (
+    "id,hsaid,namn,x,y\r\n"
+    "001,SE123-ABC,Vårdcentral Ängen,6399000,319000\r\n"
+    ", ,Bergviks vårdcentral,6399700,319700\r\n"
+    "003,SE123-DEF,Utanför vårdcentral,6400010,320010\r\n"
+).encode("utf-8-sig")
+
+
+@contextmanager
+def vgr_http_client(*, body=VGR_CSV, **kwargs):
+    class VgrClient:
+        def request(self, url, *, headers):
+            assert url == "https://vgregion.entryscape.net/store/7/resource/47"
+            assert headers == {"Accept": "text/csv"}
+            return Response(
+                200,
+                url,
+                {"last-modified": "Tue, 01 Dec 2026 08:30:24 GMT"},
+                body,
+                Request("GET", url),
+            )
+
+    yield VgrClient()
+
+
+def _healthcare_facilities(variant, directory):
+    collection = HealthcareFacilityCollection(transform=Transform(srs="EPSG:3006"))
+    if variant == "empty":
+        return collection
+    if variant != "populated":
+        _unknown(variant)
+    facility = Object(
+        attributes={
+            "name": "Vårdcentral Ängen",
+            "facility_type": "primary_care_centre",
+            "source_id": "001",
+            "hsa_id": "SE123-ABC",
+        },
+    )
+    facility.add_geometry(Point(x=X0, y=Y0), id="location")
+    collection.add_child(facility)
+    return collection
+
 
 TRANSIT = ("transit_vehicles", "buses", "trams", "trains", "metros", "ferries")
 
@@ -480,6 +540,7 @@ PRODUCTS = {
     ("space_syntax", None): _roads,
     **{(name, None): _vehicles for name in TRANSIT},
     ("deso", None): _deso,
+    ("healthcare_facilities", None): _healthcare_facilities,
     ("smoke", "field"): _smoke("field"),
     ("smoke", "slice"): _smoke("slice"),
     ("smoke", "streamlines"): _smoke("streamlines"),

@@ -520,3 +520,133 @@ def test_direct_city_wrapper_preserves_builder_result_frame(monkeypatch):
     restored.from_proto(result.to_proto())
     assert restored.transform.srs == city.transform.srs
     assert restored.dataset_context is None
+
+
+def _single_tet_mesh():
+    import numpy as np
+
+    from dtcc_core.model import VolumeMesh
+
+    return VolumeMesh(
+        vertices=np.array(
+            [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+        ),
+        cells=np.array([[0, 1, 2, 3]], dtype=np.int64),
+    )
+
+
+def _patch_volume_mesh_build(monkeypatch, dataset, mesh):
+    from importlib import import_module
+
+    from dtcc_core.model import City
+
+    monkeypatch.setattr(
+        "dtcc_core.builder.meshing.tetgen._require_tetgen", lambda: None
+    )
+    module = import_module("dtcc_core.datasets.city_volume_mesh")
+    monkeypatch.setattr(
+        module, "prepare_city_from_bounds", lambda *args, **kwargs: City()
+    )
+    build = Mock(return_value=mesh)
+    monkeypatch.setattr(dataset, "_build_mesh_from_city", build)
+    return build
+
+
+def test_xdmf_export_writes_the_h5_file_the_xdmf_refers_to(monkeypatch, tmp_path):
+    import xml.etree.ElementTree as ET
+
+    import h5py
+    import numpy as np
+
+    from dtcc_core import io
+
+    dataset = CityVolumeMeshDataset()
+    mesh = _single_tet_mesh()
+    build = _patch_volume_mesh_build(monkeypatch, dataset, mesh)
+    out_dir = tmp_path / "out"
+    path = out_dir / "mesh.xdmf"
+
+    result = dataset.export(path, bounds=[0, 0, 10, 10])
+
+    build.assert_called_once()
+    assert result.format == "xdmf"
+    assert result.files == (path, out_dir / "mesh.h5")
+    assert sorted(item.name for item in out_dir.iterdir()) == [
+        "mesh.h5",
+        "mesh.manifest.json",
+        "mesh.xdmf",
+    ]
+    references = [
+        item.text.strip()
+        for item in ET.parse(path).iter("DataItem")
+        if item.get("Format") == "HDF"
+    ]
+    assert references
+    for reference in references:
+        filename, dataset_path = reference.split(":", 1)
+        h5_path = out_dir / filename
+        assert h5_path.is_file(), reference
+        with h5py.File(h5_path, "r") as h5_file:
+            assert dataset_path in h5_file, reference
+
+    loaded = io.load_volume_mesh(path)
+    np.testing.assert_allclose(loaded.vertices, mesh.vertices)
+    np.testing.assert_array_equal(loaded.cells, mesh.cells)
+    context = result.manifest["dataset_context"]
+    assert context["request"]["parameters"]["format"] == "xdmf"
+    assert result.manifest["file"] == "mesh.xdmf"
+
+
+@pytest.mark.parametrize("entry", ["dataset", "city"])
+def test_xdmf_bytes_request_is_rejected_before_building(monkeypatch, entry):
+    from dtcc_core.model import City
+
+    dataset = CityVolumeMeshDataset()
+    build = _patch_volume_mesh_build(monkeypatch, dataset, _single_tet_mesh())
+
+    with pytest.raises(ValueError, match="more than one file.*export\\(path\\)"):
+        if entry == "dataset":
+            dataset(bounds=[0, 0, 10, 10], format="xdmf")
+        else:
+            dataset.build_from_city(City(), bounds=[0, 0, 10, 10], format="xdmf")
+
+    build.assert_not_called()
+
+
+def test_any_dataset_rejects_a_multi_file_bytes_request_before_building():
+    from dtcc_core.datasets import DatasetBaseArgs, DatasetDescriptor
+
+    class _XdmfArgs(DatasetBaseArgs):
+        format: str | None = None
+
+    built = []
+
+    class _XdmfDataset(DatasetDescriptor, register=False):
+        name = "xdmf_fixture"
+        ArgsModel = _XdmfArgs
+        multi_file_formats = ("xdmf",)
+
+        def build(self, args):
+            built.append(args)
+            return b"<Xdmf/>"
+
+    dataset = _XdmfDataset()
+
+    with pytest.raises(ValueError, match="more than one file.*export\\(path\\)"):
+        dataset(bounds=[0, 0, 10, 10], format="XDMF")
+
+    assert built == []
+
+
+@pytest.mark.parametrize("filename", ["mesh.dat", "mesh.XDMF"])
+def test_xdmf_export_rejects_a_path_without_the_xdmf_suffix(
+    monkeypatch, tmp_path, filename
+):
+    dataset = CityVolumeMeshDataset()
+    build = _patch_volume_mesh_build(monkeypatch, dataset, _single_tet_mesh())
+
+    with pytest.raises(ValueError, match="must end in .xdmf"):
+        dataset.export(tmp_path / filename, format="xdmf", bounds=[0, 0, 10, 10])
+
+    build.assert_not_called()
+    assert list(tmp_path.iterdir()) == []

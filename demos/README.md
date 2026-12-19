@@ -42,6 +42,7 @@ require network access.
 | [dataset_weather.py](dataset_weather.py) | SMHI weather stations | `weather.plot("air_temperature")` |
 | [dataset_weather_forecast.py](dataset_weather_forecast.py) | Next 24 hours of temperature in Stockholm (°C) from Open-Meteo | `forecast.plot()` |
 | [dataset_air_quality.py](dataset_air_quality.py) | SMHI air-quality stations | `air_quality.plot("NO2")` |
+| [dataset_healthcare_facilities.py](dataset_healthcare_facilities.py) | VGR primary care centres among reconstructed buildings in Masthugget | LOD2 city preview with named facility markers |
 | [dataset_hydrology.py](dataset_hydrology.py) | SMHI hydrology stations | `hydrology.plot("discharge_daily")` |
 | [dataset_ocean.py](dataset_ocean.py) | SMHI ocean stations | `ocean.plot("sea_level")` |
 | [dataset_buses.py](dataset_buses.py) | Live buses over streets in a 2 km area around Chalmers Johanneberg | `LiveVehiclePlot.run()` |
@@ -53,6 +54,21 @@ require network access.
 | [dataset_city_flat_mesh.py](dataset_city_flat_mesh.py) | Flat mesh with footprint subdomains | `flat_mesh.plot()` / `.view()` |
 | [dataset_city_volume_mesh.py](dataset_city_volume_mesh.py) | Air-volume mesh; see limitations below | `volume_mesh.plot()` / `.view()` |
 | [dataset_city.py](dataset_city.py) | Terrain and catalogue LOD2 city model | `city.plot()` / `.view()` |
+
+Run the live healthcare example from the repository root with:
+
+```bash
+uv run python demos/dataset_healthcare_facilities.py
+```
+
+The example uses a 720 × 480 m EPSG:3006 window in Masthugget, Gothenburg.
+It requires network access to [VGR's open data distribution](https://www.dataportal.se/datasets/197_1241)
+and the DTCC point cloud and footprint services. The city dataset reconstructs
+LOD2 roofs and retains LOD1 where a roof fit is rejected. Each raised marker is
+linked to the modelled ground at the published facility position. The legend
+shows facility names, and the terminal also lists their types. See the
+[healthcare dataset guide](../docs/datasets/healthcare-facilities.md) for
+coverage and export details.
 
 ## Workflow examples
 
@@ -74,6 +90,7 @@ the source solid, roof-coloured footprints, and rebuilt LOD1 parts.
 | [build_lod1_buildings.py](build_lod1_buildings.py) | Clean three neighbours, build LOD1 geometry and mesh the block's exterior shell | synthetic, offline |
 | [building_from_footprint.py](building_from_footprint.py) | Construct a courtyard building with explicit height and ground, triangulate LOD1 and save a native model | synthetic, offline |
 | [footprints_from_lod1.py](footprints_from_lod1.py) | Decompose a closed podium/tower, clean derived footprints, rebuild the parts and save the reported City | synthetic, offline |
+| [car_travel_time.py](car_travel_time.py) | Map the fastest routes and estimated minutes from each start in Gothenburg | OpenStreetMap Overpass or local cache |
 | [build_city_surface_mesh.py](build_city_surface_mesh.py) | Estimate heights → clean footprints → mesh terrain and buildings | DTCC service |
 | [build_terrain_with_footprints.py](build_terrain_with_footprints.py) | Terrain-only mesh conforming to cleaned footprint subdomains | DTCC service |
 | [build_terrain_raster.py](build_terrain_raster.py) | Ground points → terrain raster | DTCC service |
@@ -88,6 +105,14 @@ the source solid, roof-coloured footprints, and rebuilt LOD1 parts.
 | [weather_history_comparison.py](weather_history_comparison.py) | Compare hourly temperature, wind speed and wind direction near Stockholm | SMHI observations and Open-Meteo ERA5 |
 
 ## Suggested tour and limitations
+
+`car_travel_time.py` downloads a 2.2 × 2.4 km OpenStreetMap road extract
+around Chalmers Johanneberg. It needs network access when the extract is
+uncached and uses a Matplotlib window for the map. Edit `starts` and
+`destinations` in EPSG:3006 metres. Each coloured line follows the fastest
+route from its matching start marker. The labels show the selected destination
+and estimated minutes. The estimates use static edge speeds and may change with
+the road data. See the [car travel time guide](../docs/road-network-travel-time.md).
 
 Start with `dataset_building_footprints.py`, `clean_building_footprints.py` and
 the offline `build_lod1_buildings.py`. Then try `dataset_city.py`,

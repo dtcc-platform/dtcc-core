@@ -40,6 +40,7 @@ from .trees import TreesDataset
 from .weather import WeatherDataset
 from .weather_history import WeatherHistoryDataset
 from .weather_forecast import WeatherForecastDataset
+from .healthcare_facilities import HealthcareFacilitiesDataset
 from .hydrology import HydrologyDataset
 from .ocean import OceanDataset
 from .footprints import FootprintsDataset
@@ -89,6 +90,7 @@ trees = get_dataset("trees")
 weather = get_dataset("weather")
 weather_history = get_dataset("weather_history")
 weather_forecast = get_dataset("weather_forecast")
+healthcare_facilities = get_dataset("healthcare_facilities")
 hydrology = get_dataset("hydrology")
 ocean = get_dataset("ocean")
 roads = get_dataset("roads")
