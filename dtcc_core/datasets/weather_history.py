@@ -10,6 +10,9 @@ from ._weather_dataset import (
     _WeatherQueryArgs,
     _WeatherTime,
 )
+from ._weather_dataset import (
+    _WeatherTimeSeries as _WeatherTimeSeries,
+)
 from ._weather_history import _DAY, NoMatchingStation, WeatherHistoryLimitError, _ns
 from ._weather_history_open_meteo import _build_open_meteo
 from ._weather_history_smhi import _build_smhi

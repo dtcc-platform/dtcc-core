@@ -3,6 +3,7 @@
 import copy
 import csv
 import json
+import pickle
 from datetime import UTC, datetime
 from importlib import import_module
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
@@ -1350,6 +1351,22 @@ def test_partial_scalar_chunks_keep_series_metadata_and_observations(server):
     assert result.attributes["series_metadata"]["expected_hourly_count"] == 48
     assert result.attributes["series_metadata"]["observation_count"] == 24
     assert result.attributes["upstream_error_count"] == 1
+
+
+def test_load_scalar_pickle_with_weather_history_module_path(server):
+    series = history(parameters="air_temperature")
+    # Protocol 3 stores the class as a newline-delimited module and name.
+    payload = pickle.dumps(series, protocol=3).replace(
+        b"cdtcc_core.datasets._weather_dataset\n_WeatherTimeSeries\n",
+        b"cdtcc_core.datasets.weather_history\n_WeatherTimeSeries\n",
+    )
+    assert b"cdtcc_core.datasets.weather_history\n_WeatherTimeSeries\n" in payload
+    restored = pickle.loads(payload)
+    np.testing.assert_array_equal(restored.values, series.values)
+    assert (
+        restored.attributes["series_metadata"] == series.attributes["series_metadata"]
+    )
+    assert restored.dataset_context.identity.name == "weather_history"
 
 
 def test_scalar_metadata_excludes_api_key_and_survives_copy(server, tmp_path):
