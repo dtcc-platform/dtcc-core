@@ -1,4 +1,4 @@
-"""Historical weather selection, source semantics and location reprojection."""
+"""Weather history and forecast selection, provenance and location reprojection."""
 
 import copy
 import csv
@@ -23,6 +23,8 @@ from dtcc_core.datasets.weather_history import (
     WeatherHistoryDatasetArgs,
     WeatherHistoryLimitError,
 )
+from dtcc_core.io import HttpLimitError
+from dtcc_core.io._http import Request
 from dtcc_core.io._http._httpx import NativeHttpClient
 from dtcc_core.model import Bounds, Point, TimeSeries, TimeSeriesCollection
 
@@ -307,6 +309,36 @@ def test_forecast_errors_use_forecast_identity_and_limits(forecast_server):
     with pytest.raises(DatasetUpstreamError) as exc:
         forecast(strict_live=True)
     assert exc.value.dataset == "weather_forecast"
+
+
+@pytest.mark.parametrize(
+    "dataset, fetch, role, model, endpoint",
+    [
+        (datasets.weather_history, history, "reanalysis", "era5", OPEN),
+        (datasets.weather_forecast, forecast, "forecast", "best_match", FORECAST),
+    ],
+)
+def test_open_meteo_availability_matches_series(
+    forecast_server, dataset, fetch, role, model, endpoint
+):
+    _, calls = forecast_server
+    coverage = dataset.availability(
+        source="open_meteo", location=(18.05, 59.34), crs="EPSG:4326"
+    )
+    assert not calls
+    weather = fetch(start="2020-01-01", end="2020-01-02", strict_live=True)
+    assert weather.attributes["coverage_complete"]
+    assert list(coverage["parameters"]) == NAMES
+    for name in NAMES:
+        key = ("open_meteo:location", name)
+        parameter = coverage["parameters"][name]
+        [candidate] = parameter["candidates"]
+        metadata = weather.series_metadata[key]
+        assert parameter["data_kind"] == weather[key].role == role
+        assert parameter["unit"] == weather[key].unit
+        assert candidate["model"] == metadata["model_requested"] == model
+        assert candidate["source_url"] == weather.metadata.source[0]["url"]
+        assert metadata["endpoint"] == endpoint
 
 
 @pytest.mark.parametrize("kind", ["tuple", "point", "bounds"])
@@ -929,6 +961,12 @@ def test_open_meteo_chunks_are_half_open_and_can_be_partial(server):
     assert len(server[1]) == 2
     assert all(len(ts) == 48 for ts in result.values())
     assert result.attributes["coverage_complete"]
+
+
+def test_history_guard_preserves_limits_without_client():
+    with pytest.raises(WeatherHistoryLimitError, match="max_requests"):
+        with common._guard(SMHI):
+            raise HttpLimitError(Request("GET", SMHI), "logical_requests", 1, 2)
 
 
 def test_transport_limits_and_cache(server):

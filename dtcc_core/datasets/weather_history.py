@@ -1,27 +1,26 @@
 """Located historical weather from SMHI stations or Open-Meteo ERA5."""
 
-from typing import Literal
+from typing import ClassVar, Literal
 
 from pydantic import Field, FiniteFloat, model_validator
 
 from ._weather_dataset import (
-    _validate_without_credential_input,
     _WeatherDataset,
     _WeatherQueryArgs,
-    _WeatherTime,
+    _WeatherRequestArgs,
 )
 from ._weather_dataset import (
     _WeatherTimeSeries as _WeatherTimeSeries,
 )
-from ._weather_history import _DAY, NoMatchingStation, WeatherHistoryLimitError, _ns
-from ._weather_history_open_meteo import _build_open_meteo
-from ._weather_history_smhi import _build_smhi
+from ._weather_history import _DAY, NoMatchingStation, WeatherHistoryLimitError
+from ._weather_history_open_meteo import _ERA5
 from .providers import provider_entry
 
 
 class _WeatherHistoryQueryArgs(_WeatherQueryArgs):
     """Provider settings shared by historical weather fetching and discovery."""
 
+    _open_meteo: ClassVar = _ERA5
     source: Literal["smhi", "open_meteo"]
     max_distance_m: FiniteFloat | None = Field(None, gt=0)
     model: Literal["era5"] | None = None
@@ -37,12 +36,10 @@ class _WeatherHistoryQueryArgs(_WeatherQueryArgs):
             if self.max_distance_m is not None:
                 raise ValueError("max_distance_m applies only to SMHI")
             self.model = "era5"
-            if self.api_key is not None and not self.api_key.strip():
-                raise ValueError("api_key must be non-empty when supplied")
         return self
 
 
-class WeatherHistoryDatasetArgs(_WeatherHistoryQueryArgs):
+class WeatherHistoryDatasetArgs(_WeatherRequestArgs, _WeatherHistoryQueryArgs):
     """Historical weather at a point, with a half-open UTC time range.
 
     Locations use SWEREF99 TM by default; Bounds use their center and Z is ignored.
@@ -51,22 +48,12 @@ class WeatherHistoryDatasetArgs(_WeatherHistoryQueryArgs):
     collection. Naive times mean UTC and nanosecond precision is retained.
     """
 
-    start: _WeatherTime
-    end: _WeatherTime
     max_days: int = Field(3660, gt=0)
-    max_observations: int = Field(2_000_000, gt=0)
     chunk_days: int = Field(31, ge=1, le=366)
 
-    @model_validator(mode="after")
-    def _request(self):
-        duration = _ns(self.end) - _ns(self.start)
-        if duration <= 0:
-            raise ValueError("Expected start < end")
-        if duration > self.max_days * _DAY:
+    def _check_window(self, start, end):
+        if end - start > self.max_days * _DAY:
             raise ValueError("Historical weather exceeded max_days")
-        return self
-
-    _redact_api_key = model_validator(mode="wrap")(_validate_without_credential_input)
 
 
 class WeatherHistoryDataset(_WeatherDataset):
@@ -91,11 +78,7 @@ class WeatherHistoryDataset(_WeatherDataset):
             "service": "smhi",
             "url": "https://opendata.smhi.se/metobs/examples",
         },
-        {
-            "name": "Open-Meteo ERA5",
-            "service": "open_meteo",
-            "url": "https://open-meteo.com/en/docs/historical-weather-api",
-        },
+        _ERA5.source,
     ]
     license = "CC BY 4.0 data with attribution; Open-Meteo hosted API access has separate usage terms."
     data_types = ["time_series", "time_series_collection", "weather_history"]
@@ -144,8 +127,7 @@ class WeatherHistoryDataset(_WeatherDataset):
             raise ValueError("include_historical_locations must be a boolean")
         if source != "smhi" and include_historical_locations:
             raise ValueError("include_historical_locations applies only to SMHI")
-        options = {} if parameters is None else {"parameters": parameters}
-        args = _WeatherHistoryQueryArgs(
+        args = _WeatherHistoryQueryArgs._for_availability(
             source=source,
             location=location,
             crs=crs,
@@ -155,21 +137,9 @@ class WeatherHistoryDataset(_WeatherDataset):
             max_requests=max_requests,
             max_download_bytes=max_download_bytes,
             cache_ttl_s=cache_ttl_s,
-            **options,
+            parameters=parameters,
         )
         return _availability(args, include_historical_locations)
-
-    def build(self, args):
-        if args.source == "smhi":
-            return self._build_result(
-                args, _build_smhi, role="observed", attribution="SMHI"
-            )
-        return self._build_result(
-            args,
-            _build_open_meteo,
-            role="reanalysis",
-            attribution="Open-Meteo and ECMWF ERA5",
-        )
 
 
 __all__ = [

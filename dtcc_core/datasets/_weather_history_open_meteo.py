@@ -1,23 +1,53 @@
 """Hourly series from Open-Meteo's archive and forecast APIs."""
 
+from dataclasses import dataclass
+
 import numpy as np
 
 from ._weather_history import _DAY, _guard, _ns, _output_point, _store
 from .dataset import DatasetUpstreamError
 
 _VARIABLES = {
-    "air_temperature": ("temperature_2m", "°C", "celsius", 2),
-    "wind_speed": ("wind_speed_10m", "m/s", "m/s", 10),
-    "wind_direction": ("wind_direction_10m", "°", "degrees", 10),
+    "air_temperature": ("temperature_2m", "°C", 2),
+    "wind_speed": ("wind_speed_10m", "m/s", 10),
+    "wind_direction": ("wind_direction_10m", "°", 10),
 }
 
 
+@dataclass(frozen=True)
+class _OpenMeteoProduct:
+    name: str
+    role: str
+    attribution: str
+    documentation: str
+    endpoint: str
+
+    @property
+    def source(self):
+        return {"name": self.name, "service": "open_meteo", "url": self.documentation}
+
+
+_ERA5 = _OpenMeteoProduct(
+    name="Open-Meteo ERA5",
+    role="reanalysis",
+    attribution="Open-Meteo and ECMWF ERA5",
+    documentation="https://open-meteo.com/en/docs/historical-weather-api",
+    endpoint="archive-api.open-meteo.com/v1/archive",
+)
+_BEST_MATCH = _OpenMeteoProduct(
+    name="Open-Meteo Weather Forecast",
+    role="forecast",
+    attribution="Open-Meteo",
+    documentation="https://open-meteo.com/en/docs",
+    endpoint="api.open-meteo.com/v1/forecast",
+)
+
+
 def _build_open_meteo(args, result, client, lon, lat, errors):
-    archive = args.model == "era5"
-    host, path = ("archive-api", "archive") if archive else ("api", "forecast")
+    product = args._open_meteo
+    archive = product is _ERA5
     prefix = "customer-" if args.api_key else ""
-    endpoint = f"https://{prefix}{host}.open-meteo.com/v1/{path}"
-    role = "reanalysis" if archive else "forecast"
+    endpoint = f"https://{prefix}{product.endpoint}"
     location_id = "open_meteo:location"
     records = {name: {} for name in args.parameter_names}
     successful = False
@@ -77,7 +107,7 @@ def _build_open_meteo(args, result, client, lon, lat, errors):
         "elevation_policy": "provider_default_downscaling",
     }
     for name, readings in records.items():
-        variable, source_unit, unit, height = _VARIABLES[name]
+        variable, source_unit, height = _VARIABLES[name]
         ordered = sorted(readings)
         description = (
             f"ERA5 {variable} sampled through Open-Meteo"
@@ -89,11 +119,10 @@ def _build_open_meteo(args, result, client, lon, lat, errors):
             (location_id, name),
             np.array(ordered, dtype="datetime64[ns]"),
             [readings[time] for time in ordered],
-            unit,
-            role,
+            product.role,
             {
                 "source": "open_meteo",
-                "data_kind": role,
+                "data_kind": product.role,
                 "model": args.model if archive else None,
                 "model_requested": args.model,
                 "variable": variable,
@@ -133,7 +162,7 @@ def _parse(payload, parameters, left, right, client):
     mask = (ticks >= left) & (ticks < right)
     parsed = {}
     for name in parameters:
-        variable, expected_unit, _unit, _height = _VARIABLES[name]
+        variable, expected_unit, _height = _VARIABLES[name]
         if units[variable] != expected_unit:
             raise ValueError(f"Unexpected unit for {variable}")
         values = np.asarray(hourly[variable], dtype=float)

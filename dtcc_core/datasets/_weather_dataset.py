@@ -3,12 +3,10 @@
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Annotated
 
 import numpy as np
 from pydantic import (
     BaseModel,
-    BeforeValidator,
     ConfigDict,
     Field,
     FiniteFloat,
@@ -21,13 +19,12 @@ from pyproj import CRS
 
 from ..model import Bounds, Point, TimeSeries, TimeSeriesCollection
 from ..reproject.reproject import reproject_array
-from ._weather_history import _Client, _finish_health, _stamp
+from ._weather_history import _UNITS, _Client, _finish_health, _ns, _stamp
+from ._weather_history_open_meteo import _build_open_meteo
+from ._weather_history_smhi import _build_smhi
 from .dataset import DatasetDescriptor
 from .providers import provider_entry
 from .weather import PARAMETER_NAMES, _resolve_parameter
-
-_NAMES = ("air_temperature", "wind_speed", "wind_direction")
-_UNITS = dict(zip(_NAMES, ("celsius", "m/s", "degrees"), strict=True))
 
 
 @dataclass(init=False, repr=False, eq=False)
@@ -50,7 +47,7 @@ class _WeatherQueryArgs(BaseModel):
         description="Coordinate tuple, Point or Bounds center, interpreted in crs (default SWEREF99 TM)"
     )
     crs: str = "EPSG:3006"
-    parameters: str | list[str] = Field(default_factory=lambda: list(_NAMES))
+    parameters: str | list[str] = Field(default_factory=lambda: list(_UNITS))
     strict_live: bool = False
     timeout_s: FiniteFloat = Field(30.0, gt=0)
     max_requests: int = Field(2000, gt=0)
@@ -126,8 +123,8 @@ class _WeatherQueryArgs(BaseModel):
             if isinstance(item, (bool, np.bool_)):
                 raise ValueError("Weather parameter IDs cannot be booleans")
             name = PARAMETER_NAMES.get(_resolve_parameter(item))
-            if name not in _NAMES:
-                raise ValueError(f"Weather supports {', '.join(_NAMES)}")
+            if name not in _UNITS:
+                raise ValueError(f"Weather supports {', '.join(_UNITS)}")
             if name not in names:
                 names.append(name)
         return names[0] if scalar else names
@@ -139,8 +136,20 @@ class _WeatherQueryArgs(BaseModel):
             [self.parameters] if isinstance(self.parameters, str) else self.parameters
         )
 
+    @classmethod
+    def _for_availability(cls, *, parameters, **kwargs):
+        if parameters is not None:
+            kwargs["parameters"] = parameters
+        return cls(**kwargs)
+
     @model_validator(mode="after")
     def _query(self):
+        if (
+            self.source == "open_meteo"
+            and self.api_key is not None
+            and not self.api_key.strip()
+        ):
+            raise ValueError("api_key must be non-empty when supplied")
         xy = reproject_array(np.array([[*self.location, 0.0]]), self.crs, "EPSG:4326")[
             0
         ]
@@ -157,30 +166,48 @@ class _WeatherQueryArgs(BaseModel):
         return self
 
 
-def _validate_without_credential_input(values, handler):
-    try:
-        return handler(values)
-    except ValidationError as exc:
-        if isinstance(values, Mapping) and "api_key" not in values:
-            raise
-        # Model-level errors can attach the whole request as input.
-        sanitized = ValidationError.from_exception_data(
-            exc.title, exc.errors(include_input=False, include_url=False)
-        )
-    raise sanitized
+class _WeatherRequestArgs(BaseModel):
+    """Time interval and observation budget added to each provider query."""
 
+    start: str
+    end: str
+    max_observations: int = Field(2_000_000, gt=0)
 
-def _time(value):
-    try:
-        stamp = _stamp(value)
-        if np.isnat(stamp):
-            raise ValueError("NaT is not a request boundary")
-        return str(stamp)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("Expected a finite UTC-compatible datetime") from exc
+    @field_validator("start", "end", mode="before")
+    @classmethod
+    def _time(cls, value):
+        try:
+            stamp = _stamp(value)
+            if np.isnat(stamp):
+                raise ValueError("NaT is not a request boundary")
+            return str(stamp)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Expected a finite UTC-compatible datetime") from exc
 
+    @model_validator(mode="after")
+    def _request(self):
+        start, end = _ns(self.start), _ns(self.end)
+        if start >= end:
+            raise ValueError("Expected start < end")
+        self._check_window(start, end)
+        return self
 
-_WeatherTime = Annotated[str, BeforeValidator(_time)]
+    def _check_window(self, start, end):
+        raise NotImplementedError
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _redact_api_key(cls, values, handler):
+        try:
+            return handler(values)
+        except ValidationError as exc:
+            if isinstance(values, Mapping) and "api_key" not in values:
+                raise
+            # Model-level errors can attach the whole request as input.
+            sanitized = ValidationError.from_exception_data(
+                exc.title, exc.errors(include_input=False, include_url=False)
+            )
+        raise sanitized
 
 
 class _WeatherDataset(DatasetDescriptor, register=False):
@@ -230,7 +257,13 @@ class _WeatherDataset(DatasetDescriptor, register=False):
         context.metadata.data_types = [kind, self.name]
         return context
 
-    def _build_result(self, args, builder, *, role, attribution):
+    def build(self, args):
+        if args.source == "smhi":
+            builder, role, attribution = _build_smhi, "observed", "SMHI"
+        else:
+            builder = _build_open_meteo
+            role = args._open_meteo.role
+            attribution = args._open_meteo.attribution
         point = Point(x=args.location[0], y=args.location[1])
         point.transform.srs = args.crs
         result = TimeSeriesCollection(

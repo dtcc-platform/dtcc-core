@@ -15,6 +15,11 @@ from .dataset import DatasetDescriptor, DatasetUpstreamError
 _CACHE = ResponseCache()
 _HOUR = 3_600_000_000_000
 _DAY = 24 * _HOUR
+_UNITS = {
+    "air_temperature": "celsius",
+    "wind_speed": "m/s",
+    "wind_direction": "degrees",
+}
 
 
 class NoMatchingStation(LookupError):
@@ -31,6 +36,12 @@ class WeatherHistoryLimitError(_WeatherLimitError):
 
 class WeatherForecastLimitError(_WeatherLimitError):
     """A weather forecast request exceeds an explicit resource budget."""
+
+
+def _limit_error(dataset, message):
+    if dataset == "weather_forecast":
+        return WeatherForecastLimitError(f"Weather forecast {message}")
+    return WeatherHistoryLimitError(f"Historical weather {message}")
 
 
 def _invalid(target, message, dataset):
@@ -57,7 +68,7 @@ def _guard(target, client=None):
             if exc.resource in {"logical_requests", "network_attempts"}
             else "max_download_bytes"
         )
-        raise client._limit(f"exceeded {limit}") from None
+        raise _limit_error(dataset, f"exceeded {limit}") from None
     except HttpTransportError as exc:
         if client is not None:
             client._check_failed_transfer_budget(exc)
@@ -127,11 +138,6 @@ class _Client:
     def __exit__(self, *exc):
         self.http.__exit__(*exc)
 
-    def _limit(self, message):
-        if self.dataset == "weather_forecast":
-            return WeatherForecastLimitError(f"Weather forecast {message}")
-        return WeatherHistoryLimitError(f"Historical weather {message}")
-
     def _check_failed_transfer_budget(self, error):
         # The HTTP client can preserve the upstream error when a budget
         # interrupts diagnostic reads or prevents another attempt.
@@ -140,12 +146,12 @@ class _Client:
         if counters.received_body_bytes > byte_limit or (
             error.retry_allowed_by_policy and counters.received_body_bytes == byte_limit
         ):
-            raise self._limit("exceeded max_download_bytes") from None
+            raise _limit_error(self.dataset, "exceeded max_download_bytes") from None
         if (
             error.retry_allowed_by_policy
             and counters.network_attempts == self.args.max_requests
         ):
-            raise self._limit("exhausted max_requests") from None
+            raise _limit_error(self.dataset, "exhausted max_requests") from None
 
     def json(self, url, params=None):
         with _guard(url, self):
@@ -163,7 +169,7 @@ class _Client:
     def count_observation(self):
         self.observations += 1
         if self.observations > self.args.max_observations:
-            raise self._limit("exceeded max_observations")
+            raise _limit_error(self.dataset, "exceeded max_observations")
 
 
 def _stamp(value):
@@ -208,10 +214,10 @@ def _output_point(lon, lat, height, crs):
     return point
 
 
-def _store(result, key, times, values, unit, role, metadata, observations, args):
+def _store(result, key, times, values, role, metadata, observations, args):
     series = TimeSeries(
         name=key[1],
-        unit=unit,
+        unit=_UNITS[key[1]],
         times=times,
         values=np.asarray(values, dtype=float),
         association="sample",
