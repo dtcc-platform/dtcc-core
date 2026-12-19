@@ -20,9 +20,9 @@ from .dataset import DatasetUpstreamError
 
 _ROOT = "https://opendata-download-metobs.smhi.se/api/version/latest.json"
 _PARAMETERS = {
-    "air_temperature": (1, "celsius", "celsius"),
-    "wind_speed": (4, "meter per sekund", "m/s"),
-    "wind_direction": (3, "grader", "degrees"),
+    "air_temperature": (1, "celsius"),
+    "wind_speed": (4, "meter per sekund"),
+    "wind_direction": (3, "grader"),
 }
 _MS = 1_000_000
 
@@ -196,7 +196,7 @@ def _select(args, client, lon, lat, excluded, errors):
     resources = {int(item["key"]): item for item in version["resource"]}
     catalogs, entries = {}, {}
     for name in args.parameter_names:
-        pid, expected_unit, _unit = _PARAMETERS[name]
+        pid, expected_unit = _PARAMETERS[name]
         url = _link(resources[pid], "parameter", "application/json")
         with _guard(url):
             catalog = client.json(url)
@@ -377,7 +377,7 @@ def _build_smhi(args, result, client, lon, lat, errors):
         "elevation": position["height"],
     }
     for name in args.parameter_names:
-        pid, source_unit, unit = _PARAMETERS[name]
+        pid, source_unit = _PARAMETERS[name]
         records, sources = {}, []
         description, measurement_height = catalogs[name]["summary"], None
         for period_name, period in periods[name]:
@@ -413,7 +413,6 @@ def _build_smhi(args, result, client, lon, lat, errors):
                 (location_id, name),
                 np.array(ordered, dtype="datetime64[ns]"),
                 [records[t]["value"] for t in ordered],
-                unit,
                 "observed",
                 {
                     "source": "smhi",

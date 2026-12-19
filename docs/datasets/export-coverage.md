@@ -53,6 +53,7 @@ and fails when this page differs.
 | `trees` | `trees` | `TreeCollection` | yes | `geojson` | none | none |
 | `trees` | `raster` | `Raster` | yes | `png`, `tif` | none | none |
 | `weather` | - | `SensorCollection` | yes | `geojson` | none | none |
+| `weather_forecast` | - | `TimeSeries or TimeSeriesCollection` | no | none | none | geojson, png, tif: Temporal collection location and observation metadata have no exchange representation |
 | `weather_history` | - | `TimeSeries or TimeSeriesCollection` | no | none | none | geojson, png, tif: Temporal collection location and observation metadata have no exchange representation |
 
 - **Product**: the `product` argument; `-` for a Dataset with one product.

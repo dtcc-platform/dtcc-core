@@ -15,6 +15,7 @@ from dtcc_core.datasets import (
     attach_dataset_context,
 )
 from dtcc_core.model import DatasetCollection, DatasetValue, VolumeMesh
+from tests.datasets.export_fixtures import context as fixture_context
 
 
 def test_dataset_alias_keeps_descriptor_compatibility():
@@ -163,14 +164,11 @@ def test_public_dataset_context_metadata_audit():
         if not dataset.__class__.__module__.startswith("dtcc_core.datasets."):
             continue
         request = {"bounds": (0.0, 0.0, 1.0, 1.0)}
-        if name == "weather_history":
-            request = {
-                "source": "open_meteo",
-                "location": (319500, 6399500),
-                "start": "2020-01-01",
-                "end": "2020-01-02",
-            }
-        context = dataset.create_context(dataset.validate(request))
+        context = (
+            fixture_context(name)
+            if name in ("weather_history", "weather_forecast")
+            else dataset.create_context(dataset.validate(request))
+        )
         failures = []
         if not context.metadata.description:
             failures.append("description")
