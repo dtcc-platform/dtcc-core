@@ -15,7 +15,7 @@ other products are constructed directly, so no provider is contacted.
 from __future__ import annotations
 
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import numpy as np
 import rasterio
@@ -63,17 +63,15 @@ from dtcc_core.model.values.raster_tiles import RasterTile, RasterTileCollection
 BOUNDS = (319000.0, 6399000.0, 320000.0, 6400000.0)
 X0, Y0 = 319500.0, 6399500.0
 GEOREF = Affine(1.0, 0.0, X0, 0.0, -1.0, Y0)
+# Tomorrow stays in the forecast window if a test run crosses midnight UTC.
+FORECAST_DATE = (datetime.now(UTC).date() + timedelta(days=1)).isoformat()
 
 
 def context(name, **arguments):
     """Return the DatasetContext the named Dataset builds for BOUNDS."""
     dataset = datasets.get_dataset(name)
     if name in ("weather_history", "weather_forecast"):
-        start = (
-            datetime.now(UTC).date().isoformat()
-            if name == "weather_forecast"
-            else "2020-01-01"
-        )
+        start = FORECAST_DATE if name == "weather_forecast" else "2020-01-01"
         request = {
             "source": "open_meteo",
             "location": (X0, Y0),

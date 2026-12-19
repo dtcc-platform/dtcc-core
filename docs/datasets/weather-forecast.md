@@ -5,8 +5,8 @@
 [Best Match forecast](https://open-meteo.com/en/docs), which can combine models
 according to the location and valid time.
 
-Run `uv run python demos/dataset_weather_forecast.py` to plot the next 24 hours
-of temperature in Stockholm. [Runnable demo](../../demos/dataset_weather_forecast.py)
+Run `uv run python demos/dataset_weather_forecast.py` to plot seven days of hourly
+temperature in Gothenburg. [Runnable demo](../../demos/dataset_weather_forecast.py)
 
 ```python
 from datetime import UTC, datetime, timedelta

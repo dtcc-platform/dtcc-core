@@ -48,6 +48,7 @@ from dtcc_core.model import (
 )
 from tests.datasets.export_fixtures import BOUNDS as GRID_BOUNDS
 from tests.datasets.export_fixtures import (
+    FORECAST_DATE,
     PRODUCTS,
     SMOKE,
     SMOKE_WGS84,
@@ -519,7 +520,7 @@ CASES = [
     ),
     _weather_series_case(
         "weather_forecast",
-        datetime.now(UTC).date().isoformat(),
+        FORECAST_DATE,
         "api.open-meteo.com",
         "/v1/forecast",
     ),

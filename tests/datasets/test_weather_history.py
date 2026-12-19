@@ -466,6 +466,10 @@ def test_point_crs_must_match_request_crs(server):
         datasets.weather_history.availability(
             source="smhi", location=wgs84_point, max_distance_m=5_000
         )
+    with pytest.raises(ValueError, match="conflicts with crs"):
+        forecast(location=wgs84_point, crs="EPSG:3006")
+    with pytest.raises(ValueError, match="conflicts with crs"):
+        datasets.weather_forecast.availability(location=wgs84_point)
     bad_point = Point(x=18.05, y=59.34)
     bad_point.transform.srs = "not-a-crs"
     with pytest.raises(ValueError, match="Invalid Point CRS"):

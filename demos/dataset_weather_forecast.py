@@ -1,4 +1,4 @@
-"""Plot the next 24 hours of temperature in Gothenburg (requires internet)."""
+"""Plot seven days of hourly temperature in Gothenburg (requires internet)."""
 
 from datetime import UTC, datetime, timedelta
 
@@ -13,7 +13,7 @@ forecast = dtcc.datasets.weather_forecast(
     location=location,
     crs="EPSG:4326",
     start=next_hour,
-    end=next_hour + timedelta(hours=(7 * 24)),
+    end=next_hour + timedelta(days=7),
     parameters="air_temperature",
     strict_live=True,
 )
