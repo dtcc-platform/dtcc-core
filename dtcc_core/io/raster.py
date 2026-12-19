@@ -180,6 +180,7 @@ def _save_cog(
     alpha=False,
     web_optimized=True,
     in_memory=False,
+    cog=True,
 ):
     """Write a cloud-optimized GeoTIFF with the raster's CRS and nodata, if set.
 
@@ -189,7 +190,9 @@ def _save_cog(
     green, blue, alpha) for WebP. Pixels the reprojection leaves
     uncovered are masked when the raster has no nodata value or alpha band.
     Otherwise the raster keeps its grid and is compressed with DEFLATE.
-    ``alpha`` labels the last band alpha, as for ``_save_geotif``.
+    ``alpha`` labels the last band alpha, as for ``_save_geotif``. ``cog=True``
+    is accepted, as ``_save_geotif`` takes it, and ``cog=False`` is refused:
+    this writer always writes a COG.
 
     The raster is first written to an uncompressed, tiled source file, named
     after the output so that one left by a killed process can be traced.
@@ -207,6 +210,10 @@ def _save_cog(
     from rio_cogeo.cogeo import cog_translate
     from rio_cogeo.profiles import cog_profiles
 
+    if not cog:
+        raise ValueError(
+            f"{Path(path).name} is written as a COG; cog=False needs a .tif path."
+        )
     if alpha and raster.channels not in (2, 4):
         raise ValueError(
             f"alpha needs a raster with 2 or 4 bands, not {raster.channels}"
@@ -570,7 +577,8 @@ def save(raster: Raster, path, **kwargs):
         the alpha band, instead of JPEG. Default False.
     cog : bool, optional
         ``.tif``. Write a cloud-optimized GeoTIFF, as ``.cog.tif`` does.
-        Default False.
+        Default False. ``.cog.tif`` always writes one: it accepts True and
+        refuses False.
     web_optimized : bool, optional
         Cloud-optimized GeoTIFFs (``.cog.tif``, or ``.tif`` with ``cog=True``).
         True reprojects to EPSG:3857 web mercator tiles compressed with JPEG,

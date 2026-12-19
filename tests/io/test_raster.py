@@ -465,6 +465,23 @@ def test_cog_flag_on_tif_path_writes_the_same_cog(tmp_path, data, options):
         np.testing.assert_array_equal(a.read(), b.read())
 
 
+@pytest.mark.parametrize(
+    "name, options",
+    [("out.cog.tif", {}), ("out.bin", {"format": "cog.tif"})],
+    ids=["suffix", "format"],
+)
+def test_cog_writer_accepts_the_cog_flag(tmp_path, name, options):
+    path = tmp_path / name
+    sweref(dem()).save(path, cog=True, web_optimized=False, **options)
+    assert_valid_cog(path)
+
+
+def test_cog_writer_refuses_cog_false(tmp_path):
+    with pytest.raises(ValueError, match="cog=False"):
+        sweref(dem()).save(tmp_path / "out.cog.tif", cog=False, web_optimized=False)
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_cog_writes_a_single_band_without_copying_it(tmp_path, monkeypatch):
     data = dem((1024, 1024))  # 4 MiB of float32
     monkeypatch.setattr(raster_io, "WRITE_STRIP_BYTES", 256 * 1024)
