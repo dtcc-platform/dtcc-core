@@ -191,7 +191,7 @@ def z_range_filter(pc: PointCloud, min=None, max=None):
         mask = np.logical_and(mask, pc.points[:, 2] <= max)
         filtered = True
     if filtered:
-        pc.remove_points(np.logical_not(mask))
+        pc.remove_points(np.flatnonzero(~mask))
     return pc
 
 
