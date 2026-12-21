@@ -38,7 +38,7 @@ OVERPASS_ENDPOINTS = [
     "https://overpass-api.de/api/interpreter",
     "https://overpass.private.coffee/api/interpreter",
 ]
-ROAD_CACHE_VERSION = 4
+ROAD_CACHE_VERSION = 5
 BUILDING_CACHE_VERSION = 3
 OVERPASS_ENDPOINT_METADATA_KEY = "_dtcc_overpass_endpoint"
 OVERPASS_SOURCE_ENDPOINT_COLUMN = "source_endpoint"
@@ -970,7 +970,7 @@ def get_roads_for_bbox(bbox_3006):
         # store
         out_filename = os.path.join(
             CACHE_DIR,
-            f"roads_{bbox_3006[0]}_{bbox_3006[1]}_{bbox_3006[2]}_{bbox_3006[3]}.gpkg",
+            f"roads_v{ROAD_CACHE_VERSION}_{bbox_3006[0]}_{bbox_3006[1]}_{bbox_3006[2]}_{bbox_3006[3]}.gpkg",
         )
         new_gdf.to_file(out_filename, layer="roads", driver="GPKG")
         # update metadata
