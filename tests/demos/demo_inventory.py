@@ -25,6 +25,7 @@ DATASET_DEMOS = (
     "dataset_transit_vehicles.py",
     "dataset_trees.py",
     "dataset_weather.py",
+    "dataset_weather_forecast.py",
 )
 
 WORKFLOW_DEMOS = (

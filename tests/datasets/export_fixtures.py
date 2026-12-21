@@ -15,7 +15,7 @@ other products are constructed directly, so no provider is contacted.
 from __future__ import annotations
 
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import numpy as np
 import rasterio
@@ -63,23 +63,22 @@ from dtcc_core.model.values.raster_tiles import RasterTile, RasterTileCollection
 BOUNDS = (319000.0, 6399000.0, 320000.0, 6400000.0)
 X0, Y0 = 319500.0, 6399500.0
 GEOREF = Affine(1.0, 0.0, X0, 0.0, -1.0, Y0)
+# Tomorrow stays in the forecast window if a test run crosses midnight UTC.
+FORECAST_DATE = (datetime.now(UTC).date() + timedelta(days=1)).isoformat()
 
 
 def context(name, **arguments):
     """Return the DatasetContext the named Dataset builds for BOUNDS."""
     dataset = datasets.get_dataset(name)
-    if name == "weather_history":
-        return dataset.create_context(
-            dataset.validate(
-                {
-                    "source": "open_meteo",
-                    "location": (X0, Y0),
-                    "start": "2020-01-01",
-                    "end": "2020-01-02",
-                    **arguments,
-                }
-            )
-        )
+    if name in ("weather_history", "weather_forecast"):
+        start = FORECAST_DATE if name == "weather_forecast" else "2020-01-01"
+        request = {
+            "source": "open_meteo",
+            "location": (X0, Y0),
+            "start": start,
+            "end": f"{start}T01:00",
+        }
+        return dataset.create_context(dataset.validate(request | arguments))
     return dataset.create_context(dataset.validate({"bounds": BOUNDS, **arguments}))
 
 
@@ -120,25 +119,30 @@ def _point_collection(cls, add, name, field, variant):
     return collection
 
 
-def _weather_history(variant, directory):
-    if variant == "empty":
-        return TimeSeriesCollection()
-    if variant != "populated":
-        _unknown(variant)
-    key = ("open_meteo:location", "air_temperature")
-    return TimeSeriesCollection(
-        series={
-            key: TimeSeries(
-                name=key[1],
-                unit="celsius",
-                times=["2020-01-01"],
-                values=[4.5],
-                association="sample",
-                role="reanalysis",
-            )
-        },
-        locations={key[0]: {"point": Point(x=X0, y=Y0), "crs": "EPSG:3006"}},
-    )
+def _weather_series(dataset, role):
+    def build_series(variant, directory):
+        if variant == "empty":
+            return TimeSeriesCollection()
+        if variant != "populated":
+            _unknown(variant)
+        key = ("open_meteo:location", "air_temperature")
+        metadata = context(dataset)
+        collection = TimeSeriesCollection(
+            series={
+                key: TimeSeries(
+                    name=key[1],
+                    unit="celsius",
+                    times=[metadata.request.parameters["start"]],
+                    values=[4.5],
+                    association="sample",
+                    role=role,
+                )
+            },
+            locations={key[0]: {"point": Point(x=X0, y=Y0), "crs": "EPSG:3006"}},
+        )
+        return attach_dataset_context(collection, metadata)
+
+    return build_series
 
 
 def _sensors(variant, directory):
@@ -524,7 +528,8 @@ PRODUCTS = {
     ("city_volume_mesh", None): _volume_mesh,
     ("air_quality", None): _sensors,
     ("weather", None): _sensors,
-    ("weather_history", None): _weather_history,
+    ("weather_history", None): _weather_series("weather_history", "reanalysis"),
+    ("weather_forecast", None): _weather_series("weather_forecast", "forecast"),
     ("hydrology", None): _sensors,
     ("ocean", None): _sensors,
     ("trees", "trees"): _trees,

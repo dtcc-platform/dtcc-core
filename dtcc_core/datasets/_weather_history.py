@@ -1,4 +1,4 @@
-"""Shared transport and normalization for historical weather providers."""
+"""Shared transport and normalization for point weather providers."""
 
 import csv
 from contextlib import contextmanager
@@ -14,31 +14,53 @@ from .dataset import DatasetDescriptor, DatasetUpstreamError
 
 _CACHE = ResponseCache()
 _HOUR = 3_600_000_000_000
+_DAY = 24 * _HOUR
+_UNITS = {
+    "air_temperature": "celsius",
+    "wind_speed": "m/s",
+    "wind_direction": "degrees",
+}
 
 
 class NoMatchingStation(LookupError):
     """No station offers all requested measurements within the distance limit."""
 
 
-class WeatherHistoryLimitError(ValueError):
+class _WeatherLimitError(ValueError):
+    """A point weather request exceeds a resource budget."""
+
+
+class WeatherHistoryLimitError(_WeatherLimitError):
     """A historical-weather request exceeds an explicit resource budget."""
 
 
-def _invalid(target, message):
+class WeatherForecastLimitError(_WeatherLimitError):
+    """A weather forecast request exceeds an explicit resource budget."""
+
+
+def _limit_error(dataset, message):
+    if dataset == "weather_forecast":
+        return WeatherForecastLimitError(f"Weather forecast {message}")
+    return WeatherHistoryLimitError(f"Historical weather {message}")
+
+
+def _invalid(target, message, dataset):
+    product = "weather history" if dataset == "weather_history" else "weather forecast"
     return DatasetUpstreamError(
-        dataset="weather_history",
+        dataset=dataset,
         operation="parse",
         target=target,
         failure_class="invalid_payload",
-        message=f"Invalid weather history from {target}: {message}",
+        message=f"Invalid {product} from {target}: {message}",
     )
 
 
 @contextmanager
 def _guard(target, client=None):
+    dataset = client.dataset if client is not None else "weather_history"
     try:
         yield
-    except (DatasetUpstreamError, WeatherHistoryLimitError):
+    except (DatasetUpstreamError, _WeatherLimitError):
         raise
     except HttpLimitError as exc:
         limit = (
@@ -46,12 +68,12 @@ def _guard(target, client=None):
             if exc.resource in {"logical_requests", "network_attempts"}
             else "max_download_bytes"
         )
-        raise WeatherHistoryLimitError(f"Historical weather exceeded {limit}") from None
+        raise _limit_error(dataset, f"exceeded {limit}") from None
     except HttpTransportError as exc:
         if client is not None:
             client._check_failed_transfer_budget(exc)
         if exc.kind == "decoding":
-            raise _invalid(exc.target, "Cannot decode response") from None
+            raise _invalid(exc.target, "Cannot decode response", dataset) from None
         failure_class = exc.kind
         if exc.kind == "http_status":
             if 500 <= exc.status <= 599:
@@ -63,12 +85,12 @@ def _guard(target, client=None):
         elif exc.kind == "certificate":
             failure_class = "connection"
         raise DatasetUpstreamError(
-            dataset="weather_history",
+            dataset=dataset,
             operation="fetch",
             target=exc.target,
             failure_class=failure_class,
             status_code=exc.status,
-            message=f"weather_history fetch failed for {exc.target}: {failure_class}",
+            message=f"{dataset} fetch failed for {exc.target}: {failure_class}",
         ) from None
     except (
         ValueError,
@@ -79,14 +101,15 @@ def _guard(target, client=None):
         OverflowError,
         csv.Error,
     ) as exc:
-        raise _invalid(target, type(exc).__name__) from exc
+        raise _invalid(target, type(exc).__name__, dataset) from exc
 
 
 class _Client:
     """Weather-specific payload validation and observation counting."""
 
-    def __init__(self, args):
+    def __init__(self, args, *, dataset="weather_history"):
         self.args = args
+        self.dataset = dataset
         self.observations = 0
         self.http = http_client(
             timeout=args.timeout_s,
@@ -97,7 +120,7 @@ class _Client:
             max_download_bytes=args.max_download_bytes,
             cache_ttl=args.cache_ttl_s,
             cache=_CACHE,
-            cache_namespace="weather_history",
+            cache_namespace=dataset,
         )
 
     @property
@@ -123,16 +146,12 @@ class _Client:
         if counters.received_body_bytes > byte_limit or (
             error.retry_allowed_by_policy and counters.received_body_bytes == byte_limit
         ):
-            raise WeatherHistoryLimitError(
-                "Historical weather exceeded max_download_bytes"
-            ) from None
+            raise _limit_error(self.dataset, "exceeded max_download_bytes") from None
         if (
             error.retry_allowed_by_policy
             and counters.network_attempts == self.args.max_requests
         ):
-            raise WeatherHistoryLimitError(
-                "Historical weather exhausted max_requests"
-            ) from None
+            raise _limit_error(self.dataset, "exhausted max_requests") from None
 
     def json(self, url, params=None):
         with _guard(url, self):
@@ -150,9 +169,7 @@ class _Client:
     def count_observation(self):
         self.observations += 1
         if self.observations > self.args.max_observations:
-            raise WeatherHistoryLimitError(
-                "Historical weather exceeded max_observations"
-            )
+            raise _limit_error(self.dataset, "exceeded max_observations")
 
 
 def _stamp(value):
@@ -197,10 +214,10 @@ def _output_point(lon, lat, height, crs):
     return point
 
 
-def _store(result, key, times, values, unit, role, metadata, observations, args):
+def _store(result, key, times, values, role, metadata, observations, args):
     series = TimeSeries(
         name=key[1],
-        unit=unit,
+        unit=_UNITS[key[1]],
         times=times,
         values=np.asarray(values, dtype=float),
         association="sample",

@@ -40,6 +40,7 @@ require network access.
 | [dataset_settlement_class.py](dataset_settlement_class.py) | GHSL settlement class in 1975 and 2020 over 50 km around Gothenburg | `settlement_1975.plot()` / `settlement_2020.plot()` |
 | [dataset_satellite_imagery.py](dataset_satellite_imagery.py) | Sentinel-2 true-colour image from Digital Earth Sweden | `imagery.plot()` |
 | [dataset_weather.py](dataset_weather.py) | SMHI weather stations | `weather.plot("air_temperature")` |
+| [dataset_weather_forecast.py](dataset_weather_forecast.py) | Seven days of hourly temperature in Gothenburg (°C) from Open-Meteo | `forecast.plot()` |
 | [dataset_air_quality.py](dataset_air_quality.py) | SMHI air-quality stations | `air_quality.plot("NO2")` |
 | [dataset_hospitals.py](dataset_hospitals.py) | Published VGR hospital locations around Trollhättan and Uddevalla | LOD2 city previews with a terrain basemap and `output/hospitals.html` |
 | [dataset_healthcare_facilities.py](dataset_healthcare_facilities.py) | VGR primary care centres among reconstructed buildings in Masthugget | LOD2 city preview with named facility markers |

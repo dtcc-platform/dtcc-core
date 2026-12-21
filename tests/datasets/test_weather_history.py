@@ -1,8 +1,11 @@
-"""Historical weather selection, source semantics and location reprojection."""
+"""Weather history and forecast selection, provenance and location reprojection."""
 
 import copy
 import csv
 import json
+import pickle
+from datetime import UTC, datetime
+from importlib import import_module
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 import httpx2
@@ -14,16 +17,21 @@ from pyproj import Geod, Transformer
 from dtcc_core import datasets
 from dtcc_core.datasets import _weather_history as common
 from dtcc_core.datasets.dataset import DatasetUpstreamError
+from dtcc_core.datasets.weather_forecast import WeatherForecastLimitError
 from dtcc_core.datasets.weather_history import (
     NoMatchingStation,
     WeatherHistoryDatasetArgs,
     WeatherHistoryLimitError,
 )
+from dtcc_core.io import HttpLimitError
+from dtcc_core.io._http import Request
 from dtcc_core.io._http._httpx import NativeHttpClient
 from dtcc_core.model import Bounds, Point, TimeSeries, TimeSeriesCollection
 
 SMHI = "https://opendata-download-metobs.smhi.se/api/version/1.0"
 OPEN = "https://archive-api.open-meteo.com/v1/archive"
+FORECAST = "https://api.open-meteo.com/v1/forecast"
+CUSTOMER_FORECAST = "https://customer-api.open-meteo.com/v1/forecast"
 ORTHOGRAPHIC_CRS = "+proj=ortho +lat_0=0 +lon_0=0 +datum=WGS84 +units=m"
 NAMES = ["air_temperature", "wind_speed", "wind_direction"]
 START = int(np.datetime64("2020-01-01T00:00", "ms").astype(np.int64))
@@ -214,6 +222,125 @@ def history(source="open_meteo", **kwargs):
     return datasets.weather_history(**args)
 
 
+@pytest.fixture
+def forecast_server(server, monkeypatch):
+    class ForecastDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2020, 1, 1, 12, tzinfo=UTC).astimezone(tz)
+
+    module = import_module("dtcc_core.datasets.weather_forecast")
+    monkeypatch.setattr(module, "datetime", ForecastDateTime)
+    responses, calls, _ = server
+    responses[FORECAST] = responses[CUSTOMER_FORECAST] = responses[OPEN]
+    return responses, calls
+
+
+def forecast(**kwargs):
+    args = dict(
+        location=Point(x=18.05, y=59.34),
+        crs="EPSG:4326",
+        start="2020-01-01T00:00:00.000000001Z",
+        end="2020-01-01T02:00:00Z",
+        cache_ttl_s=0,
+    )
+    return datasets.weather_forecast(**(args | kwargs))
+
+
+def test_forecast_scalar_preserves_valid_times_and_provenance(forecast_server):
+    _, calls = forecast_server
+    result = forecast(parameters="wind_speed", api_key="test-secret")
+    assert datasets.list()["weather_forecast"] is datasets.weather_forecast
+    assert isinstance(result, TimeSeries)
+    assert result.role == "forecast"
+    assert result.unit == "m/s"
+    assert result.times.tolist() == [common._ns("2020-01-01T01:00:00Z")]
+    assert result.values.tolist() == [[3.0]]
+    assert result.dataset_context.identity.name == "weather_forecast"
+    assert result.dataset_context.metadata.result_kind == "time_series"
+    assert "api_key" not in result.dataset_context.request.parameters
+    metadata = result.attributes["series_metadata"]
+    assert metadata["model_requested"] == "best_match"
+    assert metadata["model"] is None
+    assert metadata["coverage_complete"]
+    assert result.attributes["location"]["point"].transform.srs == "EPSG:4326"
+    [(endpoint, query)] = calls
+    assert endpoint == CUSTOMER_FORECAST
+    assert query["apikey"] == "test-secret"
+    assert query["hourly"] == "wind_speed_10m"
+    assert query["start_date"] == query["end_date"] == "2020-01-01"
+    assert "models" not in query
+
+
+def test_forecast_availability_and_window_validation(forecast_server):
+    _, calls = forecast_server
+    advertised = datasets.weather_forecast.availability(
+        location=(18.05, 59.34), crs="EPSG:4326", parameters="wind_speed"
+    )
+    parameter = advertised["parameters"]["wind_speed"]
+    assert parameter["status"] == "advertised"
+    assert parameter["data_kind"] == "forecast"
+    [period] = parameter["candidates"][0]["periods"]
+    assert period["start"] == "2020-01-01T00:00:00.000000000"
+    assert period["end_exclusive"] == "2020-01-17T00:00:00.000000000"
+    with pytest.raises(
+        ValidationError, match="Forecast interval must lie within"
+    ) as exc:
+        forecast(end="2020-01-17T00:00:00.000000001", api_key="test-secret")
+    assert "test-secret" not in str(exc.value)
+    with pytest.raises(ValidationError, match="Forecast interval must lie within"):
+        forecast(start="2019-12-31T23:59:59.999999999")
+    assert advertised["requests"] == 0
+    assert calls == []
+    forecast(start=period["start"], end=period["end_exclusive"])
+    assert calls[0][1]["end_date"] == "2020-01-16"
+
+
+def test_forecast_errors_use_forecast_identity_and_limits(forecast_server):
+    responses, _ = forecast_server
+    with pytest.raises(WeatherForecastLimitError, match="max_observations"):
+        forecast(max_observations=1)
+    responses[FORECAST]["utc_offset_seconds"] = 3600
+    empty = forecast(parameters="air_temperature")
+    assert empty.role == "forecast" and len(empty) == 0
+    [error] = empty.attributes["upstream_errors"]
+    assert error["dataset"] == "weather_forecast"
+    assert error["failure_class"] == "invalid_payload"
+    with pytest.raises(DatasetUpstreamError) as exc:
+        forecast(strict_live=True)
+    assert exc.value.dataset == "weather_forecast"
+
+
+@pytest.mark.parametrize(
+    "dataset, fetch, role, model, endpoint",
+    [
+        (datasets.weather_history, history, "reanalysis", "era5", OPEN),
+        (datasets.weather_forecast, forecast, "forecast", "best_match", FORECAST),
+    ],
+)
+def test_open_meteo_availability_matches_series(
+    forecast_server, dataset, fetch, role, model, endpoint
+):
+    _, calls = forecast_server
+    coverage = dataset.availability(
+        source="open_meteo", location=(18.05, 59.34), crs="EPSG:4326"
+    )
+    assert not calls
+    weather = fetch(start="2020-01-01", end="2020-01-02", strict_live=True)
+    assert weather.attributes["coverage_complete"]
+    assert list(coverage["parameters"]) == NAMES
+    for name in NAMES:
+        key = ("open_meteo:location", name)
+        parameter = coverage["parameters"][name]
+        [candidate] = parameter["candidates"]
+        metadata = weather.series_metadata[key]
+        assert parameter["data_kind"] == weather[key].role == role
+        assert parameter["unit"] == weather[key].unit
+        assert candidate["model"] == metadata["model_requested"] == model
+        assert candidate["source_url"] == weather.metadata.source[0]["url"]
+        assert metadata["endpoint"] == endpoint
+
+
 @pytest.mark.parametrize("kind", ["tuple", "point", "bounds"])
 def test_default_sweref_location_is_reprojected(server, kind):
     x, y = Transformer.from_crs(4326, 3006, always_xy=True).transform(18.05, 59.34)
@@ -372,6 +499,10 @@ def test_point_crs_must_match_request_crs(server):
         datasets.weather_history.availability(
             source="smhi", location=wgs84_point, max_distance_m=5_000
         )
+    with pytest.raises(ValueError, match="conflicts with crs"):
+        forecast(location=wgs84_point, crs="EPSG:3006")
+    with pytest.raises(ValueError, match="conflicts with crs"):
+        datasets.weather_forecast.availability(location=wgs84_point)
     bad_point = Point(x=18.05, y=59.34)
     bad_point.transform.srs = "not-a-crs"
     with pytest.raises(ValueError, match="Invalid Point CRS"):
@@ -832,6 +963,12 @@ def test_open_meteo_chunks_are_half_open_and_can_be_partial(server):
     assert result.attributes["coverage_complete"]
 
 
+def test_history_guard_preserves_limits_without_client():
+    with pytest.raises(WeatherHistoryLimitError, match="max_requests"):
+        with common._guard(SMHI):
+            raise HttpLimitError(Request("GET", SMHI), "logical_requests", 1, 2)
+
+
 def test_transport_limits_and_cache(server):
     history(cache_ttl_s=60)
     history(cache_ttl_s=60)
@@ -1252,6 +1389,22 @@ def test_partial_scalar_chunks_keep_series_metadata_and_observations(server):
     assert result.attributes["series_metadata"]["expected_hourly_count"] == 48
     assert result.attributes["series_metadata"]["observation_count"] == 24
     assert result.attributes["upstream_error_count"] == 1
+
+
+def test_load_scalar_pickle_with_weather_history_module_path(server):
+    series = history(parameters="air_temperature")
+    # Protocol 3 stores the class as a newline-delimited module and name.
+    payload = pickle.dumps(series, protocol=3).replace(
+        b"cdtcc_core.datasets._weather_dataset\n_WeatherTimeSeries\n",
+        b"cdtcc_core.datasets.weather_history\n_WeatherTimeSeries\n",
+    )
+    assert b"cdtcc_core.datasets.weather_history\n_WeatherTimeSeries\n" in payload
+    restored = pickle.loads(payload)
+    np.testing.assert_array_equal(restored.values, series.values)
+    assert (
+        restored.attributes["series_metadata"] == series.attributes["series_metadata"]
+    )
+    assert restored.dataset_context.identity.name == "weather_history"
 
 
 def test_scalar_metadata_excludes_api_key_and_survives_copy(server, tmp_path):

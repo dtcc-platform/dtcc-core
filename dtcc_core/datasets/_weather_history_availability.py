@@ -6,12 +6,9 @@ from datetime import UTC, datetime
 import numpy as np
 from pyproj import Geod
 
-from ._weather_history import _Client, _guard, _link, _output_point
-from ._weather_history_open_meteo import _VARIABLES
+from ._weather_history import _UNITS, _Client, _guard, _link, _output_point
 from ._weather_history_smhi import _PARAMETERS, _ROOT, _interval
 from .dataset import DatasetDescriptor, DatasetUpstreamError
-
-_ERA5_DOCUMENTATION = "https://open-meteo.com/en/docs/historical-weather-api"
 
 
 @contextmanager
@@ -162,7 +159,7 @@ def _station(args, client, result, parameter, entry, geod):
 
 def _parameter(args, client, result, name, resources, geod, historical):
     parameter = result["parameters"][name]
-    pid, source_unit, _unit = _PARAMETERS[name]
+    pid, source_unit = _PARAMETERS[name]
     if pid not in resources:
         return
     with _capture(args, result, parameter, _ROOT):
@@ -190,32 +187,36 @@ def _smhi(args, client, result, historical):
         _parameter(args, client, result, name, resources, geod, historical)
 
 
-def _era5(args, result):
-    # Documented model-wide coverage; it is not a point-specific availability check.
-    result["notes"].append(
-        "ERA5 coverage follows provider documentation. The latest published date "
-        "and the actual grid point are unknown; updates normally lag by five days."
+def _open_meteo_availability(args, *, now, start, end_exclusive, notes, **details):
+    product = args._open_meteo
+    result = _availability_result(
+        args,
+        now=now,
+        spatial_scope="global_model_documentation",
+        data_kind=product.role,
+        notes=notes,
     )
-    for name in args.parameter_names:
-        result["parameters"][name]["candidates"].append(
+    for parameter in result["parameters"].values():
+        parameter["candidates"].append(
             dict(
-                model="era5",
+                model=args.model,
                 spatial_coverage="global",
                 grid_point_verified=False,
-                source_url=_ERA5_DOCUMENTATION,
+                source_url=product.documentation,
                 periods=[
                     dict(
-                        start="1940-01-01T00:00:00.000000000",
-                        end_exclusive=None,
-                        end_description="latest published ERA5 data",
-                        typical_delay_days=5,
+                        start=start,
+                        end_exclusive=end_exclusive,
                         coverage_kind="advertised",
                         observations_verified=False,
                         gap_free=None,
+                        **details,
                     )
                 ],
             )
         )
+        parameter["status"] = _status(parameter)
+    return result
 
 
 def _status(parameter):
@@ -224,9 +225,9 @@ def _status(parameter):
     return "advertised" if parameter["candidates"] else "not_advertised"
 
 
-def _availability(args, historical):
+def _availability_result(args, *, now, spatial_scope, data_kind, notes):
     lon, lat = args._wgs84
-    result = dict(
+    return dict(
         source=args.source,
         query=dict(
             x=args.location[0],
@@ -234,24 +235,18 @@ def _availability(args, historical):
             crs=args.crs,
             longitude=lon,
             latitude=lat,
-            max_distance_m=args.max_distance_m,
         ),
-        queried_at=datetime.now(UTC).isoformat(),
+        queried_at=now.isoformat(),
         coverage_kind="advertised",
         observations_verified=False,
         gap_free=None,
         complete=True,
-        spatial_scope=("position_history" if historical else "catalogue_positions")
-        if args.source == "smhi"
-        else "global_model_documentation",
-        notes=[
-            "Only parameters supported by weather_history are listed. "
-            "Advertised periods may contain missing readings; observations are not downloaded."
-        ],
+        spatial_scope=spatial_scope,
+        notes=notes,
         parameters={
             name: dict(
-                unit=_VARIABLES[name][2],
-                data_kind="observation" if args.source == "smhi" else "reanalysis",
+                unit=_UNITS[name],
+                data_kind=data_kind,
                 candidates=[],
                 complete=True,
             )
@@ -261,18 +256,46 @@ def _availability(args, historical):
         requests=0,
         download_bytes=0,
     )
-    if args.source == "smhi":
+
+
+def _availability(args, historical):
+    now = datetime.now(UTC)
+    notes = [
+        "Only parameters supported by weather_history are listed. "
+        "Advertised periods may contain missing readings; observations are not downloaded."
+    ]
+    if args.source == "open_meteo":
+        notes.append(
+            "ERA5 coverage follows provider documentation. The latest published date "
+            "and the actual grid point are unknown; updates normally lag by five days."
+        )
+        result = _open_meteo_availability(
+            args,
+            now=now,
+            start="1940-01-01T00:00:00.000000000",
+            end_exclusive=None,
+            end_description="latest published ERA5 data",
+            typical_delay_days=5,
+            notes=notes,
+        )
+    else:
         if not historical:
-            result["notes"].append(
+            notes.append(
                 "Candidates are filtered by catalogue coordinates. Stations now "
                 "outside the radius may have older nearby observations; use "
                 "include_historical_locations=True to scan all position histories."
             )
+        result = _availability_result(
+            args,
+            now=now,
+            spatial_scope="position_history" if historical else "catalogue_positions",
+            data_kind="observation",
+            notes=notes,
+        )
         with _Client(args) as client:
             _smhi(args, client, result, historical)
             result.update(requests=client.requests, download_bytes=client.bytes)
-    else:
-        _era5(args, result)
-    for parameter in result["parameters"].values():
-        parameter["status"] = _status(parameter)
+        for parameter in result["parameters"].values():
+            parameter["status"] = _status(parameter)
+    result["query"]["max_distance_m"] = args.max_distance_m
     return result
