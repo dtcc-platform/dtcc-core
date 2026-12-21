@@ -164,10 +164,22 @@ data. Catalogue first/last dates can enclose gaps: stations without position
 coverage are excluded and reported in `selection["excluded_stations"]`.
 
 Station eligibility uses historical positions for the requested dates.
-DTCC examines position histories for common stations with catalogue time
-coverage, including stations whose current locations are far from the query.
-It stops checking a station when a parameter's position history rules it out.
-This can require many metadata requests for long or densely observed periods.
+By default DTCC examines the position histories of common stations whose
+catalogue position is within `max_distance_m` plus a 20 km relocation margin.
+As of December 2026, the largest move between an SMHI station's historical and
+catalogue positions is 15.1 km, so a station outside the margin has not been
+within `max_distance_m`. A station whose catalogue position cannot be read is
+examined anyway. In this mode `selection["spatial_scope"]` is
+`"catalogue_positions_with_margin"` and `selection["relocation_margin_m"]` is
+20000. With `include_historical_locations=True`, DTCC examines every common
+station with catalogue time coverage, including any that moved farther; the
+scope is then `"position_history"`. That reads one metadata document for each
+station in Sweden with data for the requested dates, and takes much longer.
+Stations outside the margin are not examined, so they don't appear in
+`selection["excluded_stations"]` or `upstream_errors`.
+In both modes DTCC stops checking a station when a parameter's position history
+rules it out. Long or densely observed periods can still require many metadata
+requests.
 A station whose metadata cannot be fetched or is malformed is excluded with reason
 `fetch_failed` or `invalid_metadata`, its error is added to `upstream_errors`,
 and selection continues with the other stations. If no other station matches,
