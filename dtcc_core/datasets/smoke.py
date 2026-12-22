@@ -298,6 +298,7 @@ class SmokeDataset(DatasetDescriptor):
     """
 
     name = "smoke"
+    crs_describes_bounds = True
     description = (
         "Synthetic analytical smoke-flow fixture for testing DTCC city digital "
         "twin dataset discovery, serialization, visualization, catalog, and "

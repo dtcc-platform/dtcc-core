@@ -368,6 +368,7 @@ class WeatherDataset(DatasetDescriptor):
     """
 
     name = "weather"
+    crs_describes_bounds = True
     title = "Weather Observations"
     description = (
         "Weather observations from SMHI metobs (latest-hour snapshot) "
