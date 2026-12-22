@@ -95,17 +95,20 @@ from .blocks import (
     SOURCE_ID_KEY,
     WALLS_KEY,
     assign_cells,
+    block_estimate,
     block_region,
     block_roof,
     block_walls,
     fallback_roof,
     footprint_pieces,
     is_block,
+    lowest_ground,
     modelling_height,
     part_key,
     part_roof,
     part_sources,
     precedence,
+    roof_indices,
     set_source_footprint,
     source_id,
     source_ids,
@@ -532,15 +535,20 @@ def clean_regions(
     areas = [label.area for label in labels]
     roofs = [label.roof_z for label in labels]
     heights = [label.height for label in labels]
+    owners = [
+        _label_object(buildings, (label.building, label.part)) for label in labels
+    ]
     output_roof_z, output_height, output_cells = [], [], []
     output_walls = [walls[region] for region in order]
     for region in order:
         cells = labelled[region].cells
         region_labels = _region_labels(region_sources[region], sources)
         if len(region_labels) > 1 and cells:
-            roof_z, height = _top([labels[label] for _, label in cells])
+            known = roof_indices((label for _, label in cells), owners, region_labels)
+            roof_z, height = _top([labels[label] for label in known])
         else:
-            roof_z, height = fallback_roof(region_labels, areas, roofs, heights)
+            known = roof_indices(region_labels, owners)
+            roof_z, height = fallback_roof(known, areas, roofs, heights)
         output_roof_z.append(roof_z)
         output_height.append(height)
         output_cells.append(list(cells))
@@ -854,8 +862,11 @@ def regions_from_cleaned_city(city: City, record: dict[str, Any]) -> CleanedRegi
                 walls_now["fallback_reasons"].append(walls.detail)
             walls_now["recomputed"] += not walls.current
         if walls.cells:
-            roofs.append(max(label_roofs[label_of[part]] for _, part in walls.cells))
-            values = [label_heights[label_of[part]] for _, part in walls.cells]
+            known = roof_indices(
+                (part for _, part in walls.cells), building.building_parts, label_of
+            )
+            roofs.append(max(label_roofs[label_of[part]] for part in known))
+            values = [label_heights[label_of[part]] for part in known]
             values = [value for value in values if value is not None]
             heights.append(max(values) if values else None)
         else:
@@ -1690,15 +1701,8 @@ def _block(
     block.attributes[MERGED_FROM_KEY] = list(
         dict.fromkeys(source_id(part) for part in parts)
     )
-    if output_height is not None:
-        block.estimated_height = output_height
-    grounds = [
-        float(part.attributes["ground_height"])
-        for part in parts
-        if _is_number(part.attributes.get("ground_height"))
-    ]
-    if grounds:
-        block.attributes["ground_height"] = min(grounds)
+    block.attributes.update(lowest_ground(parts))
+    block.estimated_height = block_estimate(parts, output_height)
     block.add_children(parts)
     return block, positions
 

@@ -817,7 +817,10 @@ city = city.clean_footprints(min_building_detail=0.5, min_area=15.0)
 - **Block.** Its LOD0 is its region, at the highest roof of its parts that have
   a cell; a fallback block's LOD0 is at its fallback roof. Its
   `estimated_height` is that of the highest such part, and its `ground_height`
-  is the lowest of its parts.
+  is the lowest known one of its parts. If the ground is unknown (None) for all
+  parts that have one, it is None and the block has no `estimated_height`,
+  unless its parts kept one. Parts with an unknown ground do not set the roof
+  or height of a block that has other parts.
 - **Part.** Its LOD0 is its cell at the part's own roof, a `MultiSurface` if
   the cell has several pieces. A part without a cell, and every part of a
   fallback block, has no LOD0. `attributes["source_footprint"]` is the
@@ -866,8 +869,11 @@ at zero detail).
   does not add theirs, and without one it collects them.
 - **Shell.** `build_building_shell` gives one triangle shell of a building:
   - the parts at their grouped roofs, with step walls between them;
-  - walls down to `base_z`, by default `ground_height`, else 0;
+  - walls down to `base_z`, by default `ground_height`, or 0 without one; it
+    raises if neither is known (`ground_height` is None);
   - closed with a floor, the default;
+  - a part whose ground is unknown is at the roof of the block, as in the
+    city meshes;
   - it raises if a roof is at or below the base.
 
 **Area selection.** Selection (`min_area`) is an explicit operation after the

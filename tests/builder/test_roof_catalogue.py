@@ -551,10 +551,10 @@ def test_parent_pooled_cloud_is_not_used_for_source_parts():
     )
 
 
-def test_invalid_ground_is_an_explicit_fit_fallback():
+def test_missing_ground_is_an_explicit_fit_fallback():
     foot = box(-10, -5, 10, 5)
     source = building(foot, model("gable", [0.0, 8.0, 0.6], foot))
-    source.attributes["ground_height"] = None
+    del source.attributes["ground_height"]
     audit = {}
     builder.build_city_surface_mesh(
         city_of([source]), lod="lod2", stage_audit=audit, report_mesh_quality=False

@@ -2,7 +2,7 @@ import json
 from collections import defaultdict
 from collections.abc import Sequence
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -37,7 +37,16 @@ _EXTRUDE_DIRECTIVE = 1
 from dtcc_core.common.progress import progress_range, report_progress
 
 from .. import _dtcc_builder
-from ..cleaning.blocks import fallback_roof, source_ids
+from ..cleaning.blocks import (
+    fallback_roof,
+    ground_level,
+    has_unknown_ground,
+    is_block,
+    part_roof,
+    part_sources,
+    roof_indices,
+    source_ids,
+)
 from ..cleaning.clean import (
     CleanedRegions,
     clean_footprints,
@@ -72,6 +81,7 @@ from ..model_conversion import (
     mesh_to_builder_mesh,
     raster_to_builder_gridfield,
 )
+from .buildings import warn_unknown_ground
 
 try:
     import dtcc_mesher
@@ -2154,6 +2164,82 @@ def _raster_bounds_tuple(terrain_raster: object) -> tuple[float, float, float, f
     )
 
 
+def _regions_with_ground(
+    cleaned: CleanedRegions, buildings: Sequence[Building]
+) -> CleanedRegions:
+    """The cleaned regions to give roofs in a mesh with terrain.
+
+    A region whose sources all have an unknown ground is left out, with a
+    warning. In any other region, the cells of sources with an unknown ground
+    are at the roof of the region.
+    """
+    unknown = {
+        label
+        for label, (index, part) in enumerate(cleaned.labels)
+        if has_unknown_ground(
+            buildings[index] if part is None else buildings[index].building_parts[part]
+        )
+    }
+    if not unknown:
+        return cleaned
+    labels_of: dict[int, set[int]] = {}
+    for label, (index, _) in enumerate(cleaned.labels):
+        labels_of.setdefault(index, set()).add(label)
+    labels, polygons = list(cleaned.labels), list(cleaned.label_polygons)
+    roofs, heights = list(cleaned.label_roof_z), list(cleaned.label_height)
+    cells, walls = list(cleaned.output_cells), list(cleaned.output_walls)
+    left_out = set()
+    for output, sources in enumerate(cleaned.output_sources):
+        own = set().union(*(labels_of.get(index, set()) for index in sources))
+        if own and own <= unknown:
+            left_out.add(output)
+            continue
+        # A source split by the cleaning has one label in several regions, so
+        # each region gets labels of its own for its roof.
+        renamed = {}
+        for label in sorted(own & unknown):
+            renamed[label] = len(labels)
+            labels.append(labels[label])
+            polygons.append(polygons[label])
+            roofs.append(cleaned.output_roof_z[output])
+            heights.append(cleaned.output_height[output])
+        if cells:
+            cells[output] = [(p, renamed.get(i, i)) for p, i in cells[output]]
+        if walls and "order" in walls[output]:
+            order = [renamed.get(i, i) for i in walls[output]["order"]]
+            walls[output] = {**walls[output], "order": order}
+    left_out_regions = left_out & set(cleaned.region_outputs)
+    warn_unknown_ground(
+        [
+            buildings[index]
+            for index in sorted(
+                {
+                    i
+                    for output in left_out_regions
+                    for i in cleaned.output_sources[output]
+                }
+            )
+        ],
+        "no mesh",
+    )
+    kept = [
+        position
+        for position, output in enumerate(cleaned.region_outputs)
+        if output not in left_out
+    ]
+    return replace(
+        cleaned,
+        polygons=[cleaned.polygons[position] for position in kept],
+        region_outputs=[cleaned.region_outputs[position] for position in kept],
+        labels=labels,
+        label_polygons=polygons,
+        label_roof_z=roofs,
+        label_height=heights,
+        output_cells=cells,
+        output_walls=walls,
+    )
+
+
 def _meshing_footprints(
     city: City,
     *,
@@ -2165,6 +2251,7 @@ def _meshing_footprints(
     footprint_cleaning_plot_block: bool = True,
     pipeline_mode: MeshingPipelineMode = "strict",
     volume: bool = False,
+    with_roofs: bool = True,
 ) -> _MeshingFootprints:
     """Clean the city's footprints in unison, or reuse its recorded cleaning.
 
@@ -2178,6 +2265,9 @@ def _meshing_footprints(
     pinch: the shell would have edges with four faces) is one region at one
     roof instead (:func:`.cleaning.blocks.fallback_roof`); the diagnostics
     list these blocks under ``levels.one_roof``.
+
+    Unless only the footprints are needed (``with_roofs=False``), buildings
+    whose ground height is unknown are left out (:func:`_regions_with_ground`).
     """
     pipeline_mode = _normalize_meshing_pipeline_mode(pipeline_mode)
     buildings = city.buildings
@@ -2207,6 +2297,8 @@ def _meshing_footprints(
             show=show_footprints,
             plot_block=footprint_cleaning_plot_block,
         )
+    if with_roofs:
+        cleaned = _regions_with_ground(cleaned, buildings)
     record = cleaned.record
     walls = record.get("walls", {})
     if reused:
@@ -4321,7 +4413,7 @@ def build_building_shell(
         The building, with an LOD0 footprint or parts with LOD0 footprints.
     base_z : float, optional
         Level of the bottom of the walls. By default the building's
-        ``ground_height`` attribute, or 0.
+        ``ground_height`` attribute, or 0 without one.
     min_building_detail : float, optional
         Vertical resolution for grouping roofs (default 0.5).
     max_mesh_size : float, optional
@@ -4344,11 +4436,22 @@ def build_building_shell(
     Raises
     ------
     ValueError
-        If the building has no footprint, or a roof is not above ``base_z``.
+        If the building has no footprint, a roof is not above ``base_z``, or
+        ``base_z`` is not given and the ground height is unknown.
     """
     cells, roofs = footprint_cells(building)
     if not cells:
         raise ValueError(f"Building {building.id} has no LOD0 footprint.")
+    if is_block(building) and -1 not in roofs:
+        # A part whose ground is unknown has no roof level: it is at the roof
+        # of the block.
+        parts = building.building_parts
+        known = roof_indices(roofs, parts, part_sources(building))
+        roof = max(part_roof(parts[part]) for part in known)
+        roofs = {
+            part: roof if has_unknown_ground(parts[part]) else level
+            for part, level in roofs.items()
+        }
     regions = [
         (orient(polygon, sign=1.0), level)
         for polygon, level, _ in level_regions(cells, roofs, float(min_building_detail))
@@ -4356,8 +4459,11 @@ def build_building_shell(
     if len({level for _, level in regions}) > 1 and pinched_levels(regions):
         warning(f"Building {building.id}: {pinch_warning(1)}")
     if base_z is None:
-        ground = building.attributes.get("ground_height")
-        base_z = float(ground) if ground is not None else 0.0
+        base_z = ground_level(building)
+        if base_z is None:
+            raise ValueError(
+                f"The ground height of building {building.id} is unknown; give base_z."
+            )
     base_z = float(base_z)
     if min(level for _, level in regions) <= base_z:
         raise ValueError(
@@ -4493,6 +4599,7 @@ def _isolated_surface_mesh(
     )
 
     shells: list[tuple[int, Mesh]] = []
+    unknown_ground = []
     outside = small = failed = 0
     triangle_size = (
         building_mesh_triangle_size
@@ -4507,6 +4614,9 @@ def _isolated_surface_mesh(
             continue
         if not domain.contains(polygon):
             outside += 1
+            continue
+        if has_unknown_ground(building):
+            unknown_ground.append(building)
             continue
         base_z = _lowest_terrain(terrain_mesh, tree, reach, polygon)
         try:
@@ -4524,6 +4634,7 @@ def _isolated_surface_mesh(
             warning(f"No shell for building {building.id}: {exc}")
             continue
         shells.append((index, shell))
+    warn_unknown_ground(unknown_ground, "no mesh")
     if outside:
         warning(f"{outside} building(s) not inside the terrain domain were left out.")
     debug(
@@ -4678,6 +4789,10 @@ def build_city_surface_mesh(
     block are first grouped at the resolution ``min_building_detail``: each
     moves by at most half of it, and different roofs end up at least
     ``min_building_detail`` apart. Parts at different roofs share a step wall.
+
+    A building whose ground height is unknown (``ground_height`` is None) is
+    left out, and a warning lists it. A merged building of which only some
+    parts have an unknown ground has those parts at its own roof.
 
     Parameters
     ----------
@@ -5150,6 +5265,7 @@ def build_city_flat_mesh(
             show_footprints=show_footprints,
             footprint_cleaning_plot_block=footprint_cleaning_plot_block,
             pipeline_mode=pipeline_mode,
+            with_roofs=False,
         )
         building_footprints = conditioned_footprints.surfaces
         conditioned_source_map = conditioned_footprints.source_map
@@ -5296,6 +5412,10 @@ def build_city_volume_mesh(
     contract warns, and ``stage_audit`` lists the blocks with the IDs of
     their buildings under the conditioned footprints' diagnostics
     ``levels.one_roof``.
+
+    A building whose ground height is unknown (``ground_height`` is None) is
+    left out, and a warning lists it. A merged building of which only some
+    parts have an unknown ground has those parts at its own roof.
 
     Parameters
     ----------
