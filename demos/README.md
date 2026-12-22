@@ -64,6 +64,13 @@ shows the area used for the selection. Each colored area is a whole locality.
 The numbers on the map link to the names and resident counts for all selected
 localities in the list beside it.
 
+Run the live SCB localities example with
+`uv run python demos/dataset_statistical_localities.py`. Set `bounds` and `year`
+near the top of the example to select another area or edition. The dashed box
+shows the area used for the selection. Each colored area is a whole locality.
+The numbers on the map link to the names and resident counts for all selected
+localities in the list beside it.
+
 Run the hospital map demo from the repository root with:
 
 ```bash

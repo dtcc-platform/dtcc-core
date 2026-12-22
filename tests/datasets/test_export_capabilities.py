@@ -49,6 +49,7 @@ REASON_TILES = (
     "tile collections have no web artifact; use the raster product for imagery"
 )
 REASON_HISTORY = "Temporal collection location and observation metadata have no exchange representation"
+REASON_LOCALITIES = "Use the dataset's GeoJSON export for locality polygons"
 
 BUILTINS = {
     name: dataset
@@ -99,6 +100,8 @@ def test_every_builtin_dataset_declares_each_product():
             reasons = [REASON_3D, REASON_VOLUME_GLB]
         elif name == "weather_history":
             reasons = [REASON_HISTORY]
+        elif name == "statistical_localities":
+            reasons = [REASON_LOCALITIES]
         assert [e["reason"] for e in entry["exclusions"]] in ([], reasons), name
 
 
