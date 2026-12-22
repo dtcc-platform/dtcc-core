@@ -46,7 +46,7 @@ and fails when this page differs.
 | `smoke` | `streamlines` | `StreamlineCollection` | yes | `geojson`, `glb` | geojson: crs_resolvable; glb: crs_resolvable, projected_metre_crs | none |
 | `space_syntax` | - | `RoadNetwork` | yes | `geojson` | none | none |
 | `statistical_localities` | - | `Object` | yes | none | none | geojson, png, tif: Use the dataset's GeoJSON export for locality polygons |
-| `terrain_surface_mesh` | `mesh` | `Mesh` | yes | `geojson` | geojson: flat_in_exported_frame | none |
+| `terrain_surface_mesh` | `mesh` | `Mesh` | yes | `geojson`, `glb` | geojson: flat_in_exported_frame | none |
 | `terrain_surface_mesh` | `raster` | `Raster` | yes | `png`, `tif` | none | none |
 | `trains` | - | `VehicleCollection` | yes | `geojson` | none | none |
 | `trams` | - | `VehicleCollection` | yes | `geojson` | none | none |

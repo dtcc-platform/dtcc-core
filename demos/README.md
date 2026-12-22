@@ -56,6 +56,21 @@ require network access.
 | [dataset_city_volume_mesh.py](dataset_city_volume_mesh.py) | Air-volume mesh; see limitations below | `volume_mesh.plot()` / `.view()` |
 | [dataset_city.py](dataset_city.py) | Terrain and catalogue LOD2 city model | `city.plot()` / `.view()` |
 
+Run the live healthcare example from the repository root with:
+
+```bash
+uv run python demos/dataset_healthcare_facilities.py
+```
+
+The example uses a 720 × 480 m EPSG:3006 window in Masthugget, Gothenburg.
+It requires network access to [VGR's open data distribution](https://www.dataportal.se/datasets/197_1241)
+and the DTCC point cloud and footprint services. The city dataset reconstructs
+LOD2 roofs and retains LOD1 where a roof fit is rejected. Each raised marker is
+linked to the modelled ground at the published facility position. The legend
+shows facility names, and the terminal also lists their types. See the
+[healthcare dataset guide](../docs/datasets/healthcare-facilities.md) for
+coverage and export details.
+
 Run the live SCB localities example with
 `uv run python demos/dataset_statistical_localities.py`. Set `bounds` and `year`
 near the top of the example to select another area or edition. The dashed box
