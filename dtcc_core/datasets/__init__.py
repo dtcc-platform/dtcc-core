@@ -55,6 +55,7 @@ from .transit_vehicles import (
     FerriesDataset,
 )
 from .deso import DeSODataset
+from .population_grid import PopulationGridDataset
 from .statistical_localities import StatisticalLocalitiesDataset
 from .built_up import BuiltUpDataset
 from .settlement_class import SettlementClassDataset
@@ -102,6 +103,7 @@ trains = get_dataset("trains")
 metros = get_dataset("metros")
 ferries = get_dataset("ferries")
 deso = get_dataset("deso")
+population_grid = get_dataset("population_grid")
 statistical_localities = get_dataset("statistical_localities")
 built_up = get_dataset("built_up")
 settlement_class = get_dataset("settlement_class")
