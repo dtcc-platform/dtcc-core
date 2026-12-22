@@ -35,11 +35,14 @@ def test_filter_deso_geodataframe_by_bounds():
 
 
 @pytest.mark.parametrize(
-    ("topic", "dimension", "category"),
-    [("population", "Alder", "80-"), ("households", "Hushallstyp", "ESUB")],
+    ("topic", "table", "dimension", "category"),
+    [
+        ("population", "TAB6574", "Alder", "80-"),
+        ("households", "TAB6568", "Hushallstyp", "ESUB"),
+    ],
 )
 def test_fetch_historical_deso_controls_batches_totals_and_categories(
-    monkeypatch, topic, dimension, category
+    monkeypatch, topic, table, dimension, category
 ):
     from unittest.mock import Mock
 
@@ -59,6 +62,21 @@ def test_fetch_historical_deso_controls_batches_totals_and_categories(
     assert query[dimension][0].lower() == "totalt"
     assert category in query[dimension]
     post.assert_called_once()
+    assert post.call_args.args == (
+        f"https://statistikdatabasen.scb.se/api/v2/tables/{table}/data",
+    )
+    assert post.call_args.kwargs["json"] == {
+        "selection": [
+            {"variableCode": code, "valueCodes": values}
+            for code, values in query.items()
+        ]
+    }
+    assert archive["url"] == post.call_args.args[0]
+    assert archive["http_request"] == {
+        "method": "POST",
+        "params": post.call_args.kwargs["params"],
+        "json": post.call_args.kwargs["json"],
+    }
     assert archive["response"] == payload
 
 
@@ -95,8 +113,8 @@ def test_download_deso_statistics_parses_scb_response(monkeypatch, tmp_path):
                 ]
             }
 
-    def fake_post(url, json, headers, timeout):
-        posted.append((url, json, headers, timeout))
+    def fake_post(url, params, json, headers, timeout):
+        posted.append((url, params, json, headers, timeout))
         return Response()
 
     monkeypatch.setattr("dtcc_core.io.data.deso.requests.post", fake_post)
@@ -111,13 +129,24 @@ def test_download_deso_statistics_parses_scb_response(monkeypatch, tmp_path):
 
     assert fields[0].name == "population_total"
     assert fields[0].values.tolist() == [[123.0], [456.0]]
-    assert posted[0][1]["query"][0]["selection"]["values"] == [
-        "inside_DeSO2025",
-        "outside_DeSO2025",
-    ]
-    assert posted[0][2]["User-Agent"] == deso_data.SCB_USER_AGENT
-    assert posted[0][2]["Accept"] == "application/json"
-    assert posted[0][3] == (
+    url, params, body, headers, timeout = posted[0]
+    assert url == "https://statistikdatabasen.scb.se/api/v2/tables/TAB6574/data"
+    assert params == {"lang": "sv", "outputFormat": "json-px"}
+    assert body == {
+        "selection": [
+            {
+                "variableCode": "Region",
+                "valueCodes": ["inside_DeSO2025", "outside_DeSO2025"],
+            },
+            {"variableCode": "Alder", "valueCodes": ["totalt"]},
+            {"variableCode": "Kon", "valueCodes": ["1+2"]},
+            {"variableCode": "ContentsCode", "valueCodes": ["000007Y7"]},
+            {"variableCode": "Tid", "valueCodes": ["2025"]},
+        ]
+    }
+    assert headers["User-Agent"] == deso_data.SCB_USER_AGENT
+    assert headers["Accept"] == "application/json"
+    assert timeout == (
         deso_data.SCB_CONNECT_TIMEOUT_SECONDS,
         deso_data.SCB_READ_TIMEOUT_SECONDS,
     )
@@ -144,8 +173,8 @@ def test_download_deso_statistics_uses_topic_latest_years(monkeypatch, tmp_path)
                 ]
             }
 
-    def fake_post(url, json, headers, timeout):
-        posted.append((url, json, headers, timeout))
+    def fake_post(url, params, json, headers, timeout):
+        posted.append((url, json["selection"]))
         return Response()
 
     monkeypatch.setattr("dtcc_core.io.data.deso.requests.post", fake_post)
@@ -153,21 +182,35 @@ def test_download_deso_statistics_uses_topic_latest_years(monkeypatch, tmp_path)
 
     fields = download_deso_statistics(
         codes=["inside"],
-        statistics=["population", "employment"],
+        statistics=["population", "employment", "cars"],
     )
 
     assert [field.name for field in fields] == [
         "population_total",
         "employed_residents_total",
+        "cars_total",
+        "cars_in_traffic",
     ]
-    assert posted[0][1]["query"][-1]["selection"]["values"] == ["2025"]
-    assert posted[1][1]["query"][-1]["selection"]["values"] == ["2024"]
-    assert posted[1][1]["query"][1]["code"] == "Kon"
-    assert posted[1][1]["query"][1]["selection"]["values"] == ["1+2"]
-    assert posted[1][1]["query"][2]["code"] == "Alder"
-    assert posted[1][1]["query"][2]["selection"]["values"] == ["15-74"]
-    assert posted[1][1]["query"][3]["code"] == "ContentsCode"
-    assert posted[1][1]["query"][3]["selection"]["values"] == ["0000089X"]
+    assert posted[0][1][-1] == {"variableCode": "Tid", "valueCodes": ["2025"]}
+    assert posted[1] == (
+        "https://statistikdatabasen.scb.se/api/v2/tables/TAB6680/data",
+        [
+            {"variableCode": "Region", "valueCodes": ["inside_DeSO2025"]},
+            {"variableCode": "Kon", "valueCodes": ["1+2"]},
+            {"variableCode": "Alder", "valueCodes": ["15-74"]},
+            {"variableCode": "ContentsCode", "valueCodes": ["0000089X"]},
+            {"variableCode": "Tid", "valueCodes": ["2024"]},
+        ],
+    )
+    assert posted[2] == (
+        "https://statistikdatabasen.scb.se/api/v2/tables/TAB6589/data",
+        [
+            {"variableCode": "Region", "valueCodes": ["inside_DeSO2025"]},
+            {"variableCode": "Bestand", "valueCodes": ["TOT", "ITRAF"]},
+            {"variableCode": "ContentsCode", "valueCodes": ["000007ZL"]},
+            {"variableCode": "Tid", "valueCodes": ["2025"]},
+        ],
+    )
 
 
 def test_download_deso_statistics_rejects_unsupported_statistic_year():
@@ -180,7 +223,7 @@ def test_download_deso_statistics_rejects_unsupported_statistic_year():
 
 
 def test_download_deso_statistics_reports_request_failure(monkeypatch, tmp_path):
-    def fake_post(url, json, headers, timeout):
+    def fake_post(url, params, json, headers, timeout):
         raise deso_data.requests.exceptions.Timeout("timed out")
 
     monkeypatch.setattr("dtcc_core.io.data.deso.requests.post", fake_post)
@@ -212,8 +255,8 @@ def test_download_deso_statistics_uses_cached_values(monkeypatch, tmp_path):
                 ]
             }
 
-    def fake_post(url, json, headers, timeout):
-        posted.append((url, json, headers, timeout))
+    def fake_post(url, params, json, headers, timeout):
+        posted.append((url, params, json, headers, timeout))
         return Response()
 
     monkeypatch.setattr("dtcc_core.io.data.deso.requests.post", fake_post)
@@ -235,6 +278,22 @@ def test_download_deso_statistics_uses_cached_values(monkeypatch, tmp_path):
     assert first[0].values.tolist() == [[123.0]]
     assert second[0].values.tolist() == [[123.0]]
     assert any("Using cached SCB DeSO statistic" in message for message in messages)
+
+
+def test_download_deso_statistics_reads_existing_cache(monkeypatch, tmp_path):
+    from unittest.mock import Mock
+
+    cache = tmp_path / "downloaded_deso" / "statistics"
+    cache.mkdir(parents=True)
+    np.save(cache / "population_total_2025_85960dde46db188f.npy", [123.0])
+    post = Mock()
+    monkeypatch.setattr(deso_data.requests, "post", post)
+    monkeypatch.setattr(deso_data, "cache_dir", tmp_path)
+
+    (field,) = download_deso_statistics(["inside"], ["population"], year=2025)
+
+    assert field.values.tolist() == [[123.0]]
+    post.assert_not_called()
 
 
 @pytest.mark.parametrize(("geometry_year", "year"), [(2018, 2019), (2025, 2025)])
@@ -407,6 +466,27 @@ def test_deso_rejects_suffixed_region_for_historical_statistics(monkeypatch):
     post.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("code", "year"),
+    [
+        ("1480C*", 2019),
+        ("1480C176?_DeSO2025", 2025),
+        ("range(1480C1760,1480C1770)", 2019),
+    ],
+)
+def test_deso_rejects_region_selection_expressions(monkeypatch, code, year):
+    from unittest.mock import Mock
+
+    post = Mock()
+    monkeypatch.setattr(deso_data.requests, "post", post)
+
+    with pytest.raises(ValueError, match="literal DeSO code"):
+        download_deso_statistics([code], ["population"], year=year)
+    with pytest.raises(ValueError, match="literal DeSO code"):
+        deso_data.fetch_deso_control_table([code], year, "population")
+    post.assert_not_called()
+
+
 def test_historical_deso_defaults_to_matching_year_and_validates_before_wfs(
     monkeypatch,
 ):
@@ -451,20 +531,21 @@ def test_deso_download_batches_categories_and_reuses_field_cache(monkeypatch, tm
 
     posted = []
 
-    def post(url, *, json, headers, timeout):
+    def post(url, *, params, json, headers, timeout):
         selections = {
-            item["code"]: item["selection"]["values"] for item in json["query"]
+            item["variableCode"]: item["valueCodes"] for item in json["selection"]
         }
         posted.append(selections)
         dimension = "Alder" if "Alder" in selections else "Hushallstyp"
         assert selections["Region"] == ["second_DeSO2025", "first_DeSO2025"]
         cols = [
+            {"code": "Tid", "type": "t"},
             {"code": dimension, "type": "d"},
             {"code": "Region", "type": "d"},
             {"code": "measure", "type": "c"},
         ]
         rows = [
-            {"key": [category, region], "values": [str(100 * i + k)]}
+            {"key": ["2025", category, region], "values": [str(100 * i + k)]}
             for i, region in enumerate(selections["Region"])
             for k, category in enumerate(selections[dimension])
         ]
@@ -492,9 +573,12 @@ def test_deso_download_batches_categories_and_reuses_field_cache(monkeypatch, tm
 def test_deso_control_archive_chunks_a_country_scale_request(monkeypatch):
     from types import SimpleNamespace
 
-    def post(url, *, json, headers, timeout):
+    requests = []
+
+    def post(url, *, params, json, headers, timeout):
+        requests.append({"method": "POST", "params": params, "json": json})
         selection = {
-            item["code"]: item["selection"]["values"] for item in json["query"]
+            item["variableCode"]: item["valueCodes"] for item in json["selection"]
         }
         assert (
             len(selection["Region"]) * len(selection["Alder"])
@@ -509,6 +593,8 @@ def test_deso_control_archive_chunks_a_country_scale_request(monkeypatch):
     codes = [f"zone{i}" for i in range(6160)]
     archive = deso_data.fetch_deso_control_table(codes, 2025, "population")
     assert len(archive["batches"]) == 2
+    assert [batch["http_request"] for batch in archive["batches"]] == requests
+    assert "http_request" not in archive
     assert archive["response"]["data"] == [
         row for batch in archive["batches"] for row in batch["response"]["data"]
     ]
