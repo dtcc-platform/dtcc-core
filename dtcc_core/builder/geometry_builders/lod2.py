@@ -12,7 +12,8 @@ from shapely.ops import split, unary_union
 from dtcc_core.logging import info
 
 from ...model import Building, GeometryType, MultiSurface, Surface
-from .buildings import build_lod1_buildings
+from ..cleaning.blocks import ground_level, remove_built_lod1
+from .buildings import build_lod1_buildings, warn_unknown_ground
 
 MIN_ROOF_POINTS = 24
 MIN_PLANE_INLIERS = 20
@@ -74,6 +75,7 @@ STEPPED_FLAT_REASONS = (
 )
 INVALID_FOOTPRINT = "invalid_footprint"
 INSUFFICIENT_ROOF_POINTS = "insufficient_roof_points"
+UNKNOWN_GROUND = "unknown_ground"
 NO_PLANES_FOUND = "no_planes_found"
 UNSUPPORTED_PLANE_COUNT = "unsupported_plane_count"
 SHELL_ASSEMBLY_FAILED = "shell_assembly_failed"
@@ -208,6 +210,7 @@ DECOMPOSITION_FAILURE_REASONS = (
 REJECTION_REASONS = (
     INVALID_FOOTPRINT,
     INSUFFICIENT_ROOF_POINTS,
+    UNKNOWN_GROUND,
     NO_PLANES_FOUND,
     UNSUPPORTED_PLANE_COUNT,
     SPLIT_FAILED,
@@ -2719,7 +2722,7 @@ def _log_lod2_summary(
 
 def _candidate_lod2(
     building: Building,
-    default_ground_height: float,
+    default_ground_height: float | None,
     always_use_default_ground: bool,
     rejections: Counter | None = None,
     plane_counts: Counter | None = None,
@@ -2739,15 +2742,16 @@ def _candidate_lod2(
     if roof_points is None:
         _record_rejection(rejections, INSUFFICIENT_ROOF_POINTS)
         return None
-    ground_height = (
-        default_ground_height
-        if always_use_default_ground
-        else building.attributes.get("ground_height", default_ground_height)
+    ground_height = ground_level(
+        building, default_ground_height, always_use_default_ground
     )
+    if ground_height is None:
+        _record_rejection(rejections, UNKNOWN_GROUND)
+        return None
     return _candidate_lod2_from_parts(
         footprint,
         roof_points,
-        float(ground_height),
+        ground_height,
         rejections,
         plane_counts,
         max_plane_coplanar_pair_counts,
@@ -2763,7 +2767,7 @@ def _candidate_lod2(
 def build_lod2_buildings(
     buildings: list[Building],
     *,
-    default_ground_height: float = 0.0,
+    default_ground_height: float | None = None,
     always_use_default_ground: bool = False,
     rebuild: bool = True,
     build_lod1_fallback: bool = True,
@@ -2778,15 +2782,18 @@ def build_lod2_buildings(
     stepped roofs. A building gets no LOD2 geometry when its footprint is
     missing, invalid or has holes, when it has insufficient roof points, or
     when its roof shape cannot be reconstructed. Such buildings can fall back
-    to an LOD1 block instead.
+    to an LOD1 block instead. A building whose ground height is unknown gets
+    neither, and a warning lists it.
 
     Parameters
     ----------
     buildings : list[Building]
         Buildings with LOD0 footprints and roof points. Modified in place.
     default_ground_height : float, optional
-        Ground height used when a building has no ``ground_height``
-        attribute. Default is 0.0.
+        Ground height used when a building has no known ``ground_height``.
+        By default a building without the attribute stands at 0, and one
+        whose ``ground_height`` is None, as set where the terrain has no
+        value, gets no geometry.
     always_use_default_ground : bool, optional
         Use ``default_ground_height`` for every building, ignoring any
         ``ground_height`` attribute. Default is False.
@@ -2821,6 +2828,7 @@ def build_lod2_buildings(
     lod2_count = 0
     fallback_count = 0
     skipped_existing = 0
+    unknown_ground = []
 
     for building in buildings:
         if building.lod2 is not None and not rebuild:
@@ -2855,6 +2863,13 @@ def build_lod2_buildings(
             lod2_count += 1
         else:
             fallback_count += 1
+            if (
+                ground_level(building, default_ground_height, always_use_default_ground)
+                is None
+            ):
+                remove_built_lod1(building)
+                unknown_ground.append(building)
+                continue
             if build_lod1_fallback and building.lod1 is None:
                 build_lod1_buildings(
                     [building],
@@ -2862,6 +2877,7 @@ def build_lod2_buildings(
                     always_use_default_ground=always_use_default_ground,
                     rebuild=False,
                 )
+    warn_unknown_ground(unknown_ground, "no new LOD1 or LOD2 geometry")
     if log_rejections:
         _log_lod2_summary(
             total=len(buildings),

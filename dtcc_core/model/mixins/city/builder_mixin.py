@@ -83,7 +83,7 @@ class CityBuilderMixin:
 
     def build_lod1_buildings(
         self: "T_City",
-        default_ground_height: float = 0.0,
+        default_ground_height: float | None = None,
         min_building_height: float = 2.5,
         always_use_default=False,
         rebuild=True,
@@ -96,16 +96,20 @@ class CityBuilderMixin:
         Heights and coordinates must be in metres. Modelling values are stored
         as estimated_height; measured_height is preserved. With attribute input,
         missing or smaller heights use min_building_height for geometry.
+        Where the terrain has no value and no default_ground_height is given, a
+        building keeps its footprint but gets no estimated_height or LOD1, and a
+        warning lists it.
 
         Parameters
         ----------
         self : City
             The city object to build LOD1 buildings for.
-        default_ground_height : float
-            The default ground height to use if no terrain is available.
+        default_ground_height : float, optional
+            The ground height to use where the terrain has no value. By default
+            none is assumed.
         always_use_default : bool
-            Whether to always use the default ground height or use the
-            ground_height from the terrain if available.
+            Whether to always use the default ground height, or 0 without one,
+            instead of the ground_height from the terrain.
         rebuild : bool
             Whether to rebuild the LOD1 buildings if they already exist.
         calculate_heights : bool
@@ -125,6 +129,9 @@ class CityBuilderMixin:
             building_heights_from_pointcloud,
             set_building_heights_from_attribute,
         )
+
+        if always_use_default and default_ground_height is None:
+            default_ground_height = 0.0
 
         if len(self.buildings) == 0:
             raise ValueError(
@@ -149,6 +156,7 @@ class CityBuilderMixin:
                 roof_outlier_neighbors=5,
                 roof_outlier_margin=1.5,
                 overwrite=True,
+                default_ground_height=default_ground_height,
             )
             self.remove_buildings()
             self.add_buildings(buildings_with_heights)
@@ -179,13 +187,17 @@ class CityBuilderMixin:
         calculate_heights: bool = True,
         log_rejections: bool = False,
         lod2_method: str = "catalogue",
+        default_ground_height: float | None = None,
     ) -> "T_City":
         """
         Build LOD2 buildings using catalogue roofs or ``lod2_method='ransac'``.
 
         The generated LOD2 geometry is stored only when the builder validates a
         watertight shell. Buildings that cannot produce LOD2 keep or receive
-        LOD1 fallback geometry.
+        LOD1 fallback geometry. Where the terrain has no value,
+        ``default_ground_height`` is the ground if given. Otherwise a building
+        keeps its footprint but gets no height, LOD1 or LOD2, and a warning
+        lists it.
         """
         from dtcc_core.builder import (
             build_lod2_buildings,
@@ -214,14 +226,14 @@ class CityBuilderMixin:
                 roof_outlier_margin=1.5,
                 overwrite=True,
                 keep_roof_points=True,
+                default_ground_height=default_ground_height,
             )
             self.remove_buildings()
             self.add_buildings(buildings_with_roof_points)
 
         lod2_buildings = build_lod2_buildings(
             self.buildings,
-            default_ground_height=0.0,
-            always_use_default_ground=False,
+            default_ground_height=default_ground_height,
             rebuild=rebuild,
             build_lod1_fallback=True,
             log_rejections=log_rejections,
