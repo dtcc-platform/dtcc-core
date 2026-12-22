@@ -208,7 +208,9 @@ class BuiltTetgenPLC:
 
 def _log_city_mesh_lod(mesh_kind: str, lod: str, lod2_method: str) -> None:
     """Announce the requested building representation before city meshing."""
-    method = "RANSAC" if lod2_method == "ransac" else "catalogue"
+    method = {"auto": "automatic", "catalogue": "catalogue", "ransac": "RANSAC"}[
+        lod2_method
+    ]
     roofs = "flat roofs" if lod == "lod1" else f"{method} roof reconstruction"
     info(f"Building city {mesh_kind} mesh: {lod.upper()} buildings ({roofs}).")
 
@@ -4664,7 +4666,7 @@ def build_city_surface_mesh(
     stage_audit: dict[str, Any] | None = None,
     isolated: bool = False,
     *,
-    lod2_method: str = "catalogue",
+    lod2_method: str = "auto",
     roof_options=None,
     compact_surface=None,
 ) -> Mesh | list[Mesh]:
@@ -4698,9 +4700,9 @@ def build_city_surface_mesh(
         Requested output level, default "lod1". LOD1 extrudes representative
         heights; LOD2 reconstructs roofs from source observations. GeometryType
         LOD1/LOD2 values have the same output meaning. Source selection is internal.
-    `lod2_method` : {"catalogue", "ransac"}, keyword-only
-        LOD2 reconstruction algorithm. Catalogue is the default. RANSAC preserves
-        the existing plane reconstruction algorithm; both use shared city meshing.
+    `lod2_method` : {"auto", "catalogue", "ransac"}, keyword-only
+        LOD2 reconstruction algorithm. Automatic mode tries the expanded
+        catalogue and then local plane regions. All methods use shared meshing.
         LOD2 supports both isolation modes; joint shells support volume meshing.
         Rejected candidates select a declared flat model before assembly.
         Assembly failures raise without changing admitted roofs.
@@ -4766,8 +4768,8 @@ def build_city_surface_mesh(
     # Stored source geometry is selected internally, independently of output LOD.
     lod = None
     if roof_options is not None:
-        if lod2_method != "catalogue":
-            raise ValueError("roof_options applies only to lod2_method='catalogue'")
+        if lod2_method == "ransac":
+            raise ValueError("roof_options applies to catalogue fitting")
         from ..roofs import RoofFitOptions
 
         if not isinstance(roof_options, RoofFitOptions):
@@ -5258,7 +5260,7 @@ def build_city_volume_mesh(
     tetgen_switches: dict[str, Any] | None = None,
     tetgen_switch_overrides: dict[str, Any] | None = None,
     *,
-    lod2_method: str = "catalogue",
+    lod2_method: str = "auto",
     roof_options=None,
     compact_surface=None,
     report_mesh_quality: bool = True,
@@ -5306,8 +5308,8 @@ def build_city_volume_mesh(
         Requested output detail. LOD1 (default) uses flat roofs; LOD2 reuses
         the joint fitted surface pipeline before closing the domain for TetGen.
         Stored source geometry is selected automatically.
-    lod2_method : {"catalogue", "ransac"}, optional
-        LOD2 roof reconstruction method; defaults to catalogue.
+    lod2_method : {"auto", "catalogue", "ransac"}, optional
+        LOD2 roof reconstruction method, default "auto".
     roof_options, compact_surface : optional
         LOD2 fitting and triangulation options, as in build_city_surface_mesh.
     domain_height : float, optional
