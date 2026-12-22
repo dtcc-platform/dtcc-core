@@ -708,3 +708,171 @@ def test_overpass_failure_lists_every_endpoint(monkeypatch):
     assert "- endpoint-1: HTTP 400" in message
     assert "- endpoint-2: HTTP 400" in message
     assert "- endpoint-3: Read timed out." in message
+
+
+def overpass_error_page(*errors):
+    """Overpass's HTML error page, as sent with HTTP 200 instead of JSON."""
+    lines = "\n".join(
+        f'<p><strong style="color:#FF0000">Error</strong>: {error} </p>'
+        for error in errors
+    )
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n<html lang="en"><head>\n'
+        '  <meta http-equiv="content-type" content="text/html; charset=utf-8"/>\n'
+        "  <title>OSM3S Response</title>\n</head>\n<body>\n\n"
+        "<p>The data included in this document is from www.openstreetmap.org. "
+        "The data is made available under ODbL.</p>\n"
+        f"{lines}\n\n</body>\n</html>\n"
+    )
+
+
+def page_session(pages):
+    """A session whose endpoints answer HTTP 200 with the given bodies."""
+
+    class Response:
+        status_code = 200
+        headers = {"Content-Type": "text/html; charset=utf-8"}
+
+        def __init__(self, text):
+            self.text = text
+
+        def json(self):
+            raise ValueError("Expecting value: line 1 column 1 (char 0)")
+
+    class Session:
+        def post(self, endpoint, data, timeout):
+            return Response(pages[endpoint])
+
+    return Session()
+
+
+def failure_for_pages(monkeypatch, pages):
+    monkeypatch.setattr(overpass, "OVERPASS_ENDPOINTS", list(pages))
+    monkeypatch.setattr(overpass, "create_retry_session", lambda: page_session(pages))
+    with pytest.raises(RuntimeError) as info:
+        overpass.query_overpass_with_failover("[out:json];")
+    return str(info.value)
+
+
+def test_overpass_failure_reports_the_error_page_text(monkeypatch):
+    socket = (
+        "runtime error: open64: 2 No such file or directory "
+        "/opt/osm/db//osm3s_osm_base Unix_Socket::7"
+    )
+    message = failure_for_pages(
+        monkeypatch, {"endpoint-1": overpass_error_page(socket)}
+    )
+
+    [entry] = [line for line in message.splitlines() if line.startswith("- ")]
+    assert entry == (
+        "- endpoint-1: invalid JSON from endpoint-1: Expecting value: line 1 "
+        f"column 1 (char 0); server said: Error: {socket}"
+    )
+
+
+def test_overpass_error_page_text_is_one_line_and_unescaped(monkeypatch):
+    message = failure_for_pages(
+        monkeypatch,
+        {
+            "endpoint-1": overpass_error_page(
+                "runtime error: Query timed out in &quot;query&quot;\n at line 1",
+                "runtime error: second  problem",
+            )
+        },
+    )
+
+    [entry] = [line for line in message.splitlines() if line.startswith("- ")]
+    assert entry.endswith(
+        'server said: Error: runtime error: Query timed out in "query" at line 1 '
+        "Error: runtime error: second problem"
+    )
+
+
+def test_overpass_error_page_text_is_shortened(monkeypatch):
+    message = failure_for_pages(
+        monkeypatch, {"endpoint-1": overpass_error_page("x" * 1000)}
+    )
+
+    [entry] = [line for line in message.splitlines() if line.startswith("- ")]
+    said = entry.split("server said: ", 1)[1]
+    assert len(said) == overpass.OVERPASS_ERROR_TEXT_LIMIT
+    assert said.endswith("...")
+
+
+@pytest.mark.parametrize(
+    "body",
+    ["", "<html><body><h1>Bad gateway</h1></body></html>", "not json"],
+    ids=["empty", "html_without_error", "plain_text"],
+)
+def test_overpass_page_without_error_text_keeps_the_plain_error(monkeypatch, body):
+    message = failure_for_pages(monkeypatch, {"endpoint-1": body})
+
+    [entry] = [line for line in message.splitlines() if line.startswith("- ")]
+    assert entry == (
+        "- endpoint-1: invalid JSON from endpoint-1: Expecting value: line 1 "
+        "column 1 (char 0)"
+    )
+
+
+def test_overpass_error_page_text_drops_control_characters(monkeypatch):
+    message = failure_for_pages(
+        monkeypatch,
+        {"endpoint-1": overpass_error_page("bad\x1b[31m red\x00\u2028 end")},
+    )
+
+    [entry] = [line for line in message.splitlines() if line.startswith("- ")]
+    assert entry.endswith("server said: Error: bad [31m red end")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # Hostile pages inside the scanned prefix, each ending in </p>.
+        "<p>" * 6_600 + "</p>",
+        "<p<p" * 4_990 + "</p>",
+        "<pre" * 4_990 + "</p>",
+        "<p>" + "<" * 19_900 + "</p>",
+        "</p>" * 4_990,
+    ],
+    ids=[
+        "bare_paragraphs",
+        "repeated_p",
+        "pre_tags",
+        "many_angles",
+        "closing_tags",
+    ],
+)
+def test_overpass_error_page_search_is_fast_on_hostile_pages(body):
+    class Response:
+        text = body
+
+    started = time.perf_counter()
+    said = overpass._error_page_text(Response())
+
+    assert time.perf_counter() - started < 0.1
+    assert said == ""
+
+
+def test_overpass_error_page_search_reads_only_the_scanned_prefix(monkeypatch):
+    class Response:
+        text = ("<p<p" * 999 + "</p>") * 500
+
+    parsed = []
+    parse = overpass._paragraph_text
+
+    def counting(chunk):
+        parsed.append(len(chunk))
+        return parse(chunk)
+
+    monkeypatch.setattr(overpass, "_paragraph_text", counting)
+
+    assert overpass._error_page_text(Response()) == ""
+    assert len(Response.text) > 50 * overpass.OVERPASS_ERROR_PAGE_SCAN
+    assert 0 < sum(parsed) <= overpass.OVERPASS_ERROR_PAGE_SCAN
+
+
+def test_overpass_error_text_past_the_scanned_prefix_is_ignored():
+    class Response:
+        text = " " * overpass.OVERPASS_ERROR_PAGE_SCAN + overpass_error_page("late")
+
+    assert overpass._error_page_text(Response()) == ""
