@@ -273,8 +273,8 @@ class OrthophotoDataset(DatasetDescriptor):
         f"{CONTACT} for the address and access.",
         "General availability needs a publicly reachable service or another "
         "supported source.",
-        "A mosaic exported as a dataset package does not yet mark band 4 as "
-        "alpha; use format='tif' for an RGBA GeoTIFF.",
+        "A mosaic exported as a legacy package does not mark band 4 as "
+        "alpha; use format='tif' or a canonical package for an RGBA GeoTIFF.",
         "Tiles partly imaged without declared nodata can cover older imagery "
         "with black.",
     ]

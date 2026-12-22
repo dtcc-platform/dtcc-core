@@ -14,6 +14,7 @@ DATASET_DEMOS = (
     "dataset_deso.py",
     "dataset_statistical_localities.py",
     "dataset_healthcare_facilities.py",
+    "dataset_hospitals.py",
     "dataset_hydrology.py",
     "dataset_ocean.py",
     "dataset_roads.py",
@@ -35,12 +36,16 @@ WORKFLOW_DEMOS = (
     "build_terrain_surface_mesh.py",
     "build_terrain_with_footprints.py",
     "building_from_footprint.py",
+    "car_travel_time.py",
     "clean_building_footprints.py",
     "create_cityjson.py",
     "repair_boundary_corners.py",
     "footprints_from_lod1.py",
     "view_cityjson.py",
     "view_pointcloud.py",
+    "weather_history.py",
+    "weather_history_availability.py",
+    "weather_history_comparison.py",
 )
 
 TABLE_DEMO_MAPPING = {

@@ -355,6 +355,44 @@ def test_all_invalid_raster_is_written_as_a_nodata_geotiff(tmp_path):
         assert math.isnan(src.nodata) and np.isnan(src.read(1)).all()
 
 
+def test_tif_labels_band_4_of_uint8_rgba_as_alpha(tmp_path):
+    data = np.zeros((4, 6, 4), dtype=np.uint8)
+    data[..., :3] = np.arange(24, dtype=np.uint8).reshape(4, 6, 1)
+    data[..., 3] = 255
+    data[0, :3, 3] = 0
+    raster = _raster(data, dataset=datasets.orthophoto)
+
+    package, artifact = _export(raster, tmp_path / "pkg", format="tif")
+
+    with rasterio.open(package.path / artifact.path) as src:
+        assert src.colorinterp == (
+            rasterio.enums.ColorInterp.red,
+            rasterio.enums.ColorInterp.green,
+            rasterio.enums.ColorInterp.blue,
+            rasterio.enums.ColorInterp.alpha,
+        )
+        np.testing.assert_array_equal(src.read(), data.transpose(2, 0, 1))
+        np.testing.assert_array_equal(src.dataset_mask(), data[..., 3])
+
+
+@pytest.mark.parametrize(
+    "dtype, channels",
+    [("uint8", 2), ("uint8", 3), ("uint8", 5), ("uint16", 4), ("float32", 4)],
+)
+def test_tif_of_other_multiband_rasters_has_no_alpha_band(tmp_path, dtype, channels):
+    data = np.arange(4 * 6 * channels).reshape(4, 6, channels).astype(dtype)
+    raster = _raster(data)
+
+    package, artifact = _export(raster, tmp_path / "pkg", format="tif")
+
+    with rasterio.open(package.path / artifact.path) as src:
+        assert rasterio.enums.ColorInterp.alpha not in src.colorinterp
+        assert all(
+            rasterio.enums.MaskFlags.alpha not in flags for flags in src.mask_flag_enums
+        )
+        np.testing.assert_array_equal(src.read(), data.transpose(2, 0, 1))
+
+
 @pytest.mark.parametrize(
     "values, nodata, dtype",
     [(_smooth(), np.nan, "float64"), (np.arange(24).reshape(4, 6), -1, "int16")],

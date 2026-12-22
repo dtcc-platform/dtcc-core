@@ -25,6 +25,8 @@ from dtcc_core.model import (
     Point,
     RoadNetwork,
     SensorCollection,
+    Surface,
+    TimeSeries,
     Transform,
     VehicleCollection,
 )
@@ -283,6 +285,62 @@ def test_non_identity_transform_below_the_root_is_rejected():
     with pytest.raises(ValueError, match="Point below the root has a non-identity"):
         exported_coordinates(obj)
     assert point.x == 1.0
+
+
+SQUARE = np.array([[0.0, 0, 0], [2, 0, 0], [2, 2, 0], [0, 2, 0]])
+HOLE = np.array([[0.5, 0.5, 0], [0.5, 1.5, 0], [1.5, 1.5, 0], [1.5, 0.5, 0]])
+MIRROR = np.diag([-1.0, 1.0, 1.0, 1.0])
+
+
+def _area(ring):
+    return _signed_area([tuple(p[:2]) for p in ring] + [tuple(ring[0][:2])])
+
+
+@pytest.mark.parametrize("holes", [False, True])
+def test_a_mirror_keeps_the_side_a_surface_faces(holes):
+    surface = Surface(vertices=SQUARE.copy(), holes=[HOLE.copy()] if holes else [])
+    surface.calculate_normal()
+    if not holes:
+        surface.add_field(Field(name="v", values=np.arange(4.0), association="vertex"))
+        surface.time_series.append(
+            TimeSeries(
+                "t",
+                times=["2026-01-01", "2026-01-02"],
+                values=[np.arange(4.0), np.arange(4.0) + 10],
+                association="vertex",
+            )
+        )
+    surface.transform.affine = MIRROR
+
+    exported = exported_coordinates(surface)
+
+    assert exported.normal.size == 0
+    assert exported.calculate_normal() == pytest.approx([0.0, 0.0, 1.0])
+    assert exported.vertices[0] == pytest.approx(SQUARE[0] * [-1, 1, 1])
+    if holes:
+        # The hole still winds against its exterior.
+        assert _area(exported.holes[0]) * _area(exported.vertices) < 0
+        assert exported.holes[0][0] == pytest.approx(HOLE[0] * [-1, 1, 1])
+    else:
+        # Each value stays on its vertex.
+        source = exported.fields[0].values.astype(int)
+        assert exported.vertices == pytest.approx(SQUARE[source] * [-1, 1, 1])
+        assert exported.time_series[0].values[1] == pytest.approx(source + 10.0)
+    assert surface.normal.size == 3
+
+
+def test_a_mirror_keeps_the_side_a_triangle_faces():
+    mesh = Mesh(vertices=SQUARE[:3].copy(), faces=np.array([[0, 1, 2]]))
+    mesh.normals = np.array([[0.0, 0.0, 1.0]])
+    mesh.transform.affine = MIRROR
+
+    exported = exported_coordinates(mesh)
+
+    a, b, c = exported.vertices[exported.faces[0]]
+    assert np.cross(b - a, c - a)[2] > 0
+    assert exported.faces[0][0] == 0
+    assert exported.normals.size == 0
+    assert mesh.faces.tolist() == [[0, 1, 2]]
 
 
 def test_shared_point_is_transformed_once():

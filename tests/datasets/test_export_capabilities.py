@@ -10,7 +10,7 @@ import dtcc_core.datasets as datasets
 from dtcc_core.datasets import load_model_package, registry
 from tests.datasets.export_fixtures import PRODUCTS, VIOLATIONS, build
 
-WEB_FORMATS = ("geojson", "png", "tif")
+WEB_FORMATS = ("geojson", "png", "tif", "glb")
 ENTRY_KEYS = {
     "product",
     "canonical",
@@ -34,11 +34,17 @@ VIOLATION_MESSAGES = {
     "translation_only_root_transform": "translation",
     "flat_in_exported_frame": "flat",
     "crs_resolvable": "source CRS",
+    "projected_metre_crs": "projected CRS in metres",
 }
 REASON_3D = "3D-only product: no map-placed or RFC 7946 web form"
+REASON_VOLUME_GLB = (
+    "the browser form of a volume is a regular grid, which Core does not write yet"
+)
+VOLUMES = {("city_volume_mesh", None), ("smoke", "field")}
 REASON_TILES = (
     "tile collections have no web artifact; use the raster product for imagery"
 )
+REASON_HISTORY = "Temporal collection location and observation metadata have no exchange representation"
 
 BUILTINS = {
     name: dataset
@@ -142,11 +148,13 @@ def test_canonical_matches_the_populated_fixture(name, entry, tmp_path):
     ("name", "entry"),
     [param for param in ENTRIES if param.values[0] != "printable_city_tiles"],
 )
-def test_empty_instance_exports_canonically_and_refuses_images(name, entry, tmp_path):
+def test_empty_instance_exports_canonically_and_refuses_placed_formats(
+    name, entry, tmp_path
+):
     model = build(name, entry["product"], "empty", tmp_path)
     if entry["canonical"]:
         load_model_package(_export(model, tmp_path, "pkg").path)
-    for fmt in {"png", "tif"} & set(entry["web_formats"]):
+    for fmt in {"png", "tif", "glb"} & set(entry["web_formats"]):
         with pytest.raises(ValueError, match="empty|no samples|no valid pixels"):
             _export(model, tmp_path, fmt, format=fmt)
 
@@ -287,15 +295,17 @@ def test_listing_includes_the_export_declaration():
         {
             "smoke": datasets.smoke,
             "orthophoto": datasets.orthophoto,
+            "point_cloud": datasets.point_cloud,
             "terrain_surface_mesh": datasets.terrain_surface_mesh,
         }
     )
     [smoke] = rows["synthetic"]
-    [orthophoto] = rows["raw"]
+    [orthophoto, point_cloud] = rows["raw"]
     [terrain] = rows["derived"]
     assert smoke[-1] == (
-        "field: none; slice: geojson*, png*, tif*; streamlines: geojson*"
+        "field: none; slice: geojson*, png*, tif*; streamlines: geojson*, glb*"
     )
     assert orthophoto[-1] == "raster: png, tif; tiles: none"
-    assert terrain[-1] == "mesh: geojson*; raster: png, tif"
+    assert point_cloud[-1] == "glb"
+    assert terrain[-1] == "mesh: geojson*, glb; raster: png, tif"
     assert "Web export" in datasets.info(print=False)

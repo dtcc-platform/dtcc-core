@@ -14,7 +14,7 @@ from dataclasses import fields
 import numpy as np
 from pyproj import CRS
 
-from ..model.geometry import Geometry, Point
+from ..model.geometry import Geometry, Mesh, Point, Surface
 from ..model.object import Object
 from ..model.object.representation import GeometryRepresentation
 from ..reproject.reproject import reproject_array
@@ -81,7 +81,9 @@ def exported_coordinates(model):
     The model's own root transform (a Geometry's or Object's ``transform``) is
     applied once to every coordinate array of the copy (``vertices``,
     ``points``, ``position``, ``holes`` and Point ``x``/``y``/``z``), and the
-    copy's root affine becomes the identity; its SRS is kept. A model without a
+    copy's root affine becomes the identity; its SRS is kept. Every surface and
+    triangle keeps the side it faces: stored normals are dropped, and under a
+    mirroring transform rings and triangles are reversed. A model without a
     root transform is copied unchanged. The model itself is not modified.
 
     Parameters
@@ -111,8 +113,10 @@ def exported_coordinates(model):
             )
     root = getattr(result, "transform", None)
     if root is not None and not np.array_equal(root.affine, np.eye(4)):
+        mirror = np.linalg.det(root.affine[:3, :3]) < 0
         for node in (result, *below):
             _apply(node, root)
+            _keep_facing(node, mirror)
         root.affine = np.eye(4)
     return result
 
@@ -275,6 +279,32 @@ def _apply(node, transform):
         node.holes = [_affine(hole, transform) for hole in holes]
     if hasattr(node, "_bounds"):
         node._bounds = None
+
+
+def _keep_facing(node, mirror):
+    """Keep the side ``node`` faces after its coordinates were transformed.
+
+    A stored normal is in the old frame, so it is dropped and recomputed from
+    the ring when needed. A ``mirror`` turns rings and triangles round:
+    reverse them, keeping each one's first vertex, and reorder a Surface's
+    vertex Fields and time series with its ring.
+    """
+    if isinstance(node, Surface):
+        node.normal = np.empty(0)
+        if mirror and len(node.vertices):
+            order = np.roll(np.arange(len(node.vertices))[::-1], 1)
+            node.vertices = node.vertices[order]
+            node.holes = [np.roll(hole[::-1], 1, axis=0) for hole in node.holes]
+            for item in node.fields:
+                if item.association == "vertex":
+                    item.values = item.values[order]
+            for item in node.time_series:
+                if item.association == "vertex":
+                    item.values = item.values[:, order]
+    elif isinstance(node, Mesh):
+        node.normals = np.empty(0)
+        if mirror and len(node.faces):
+            node.faces = np.asarray(node.faces)[:, [0, 2, 1]]
 
 
 def _affine(array, transform):
