@@ -29,14 +29,24 @@ version 7 and its binding in semantic schema 0.9.0.
 
 ## Source and coverage
 
-The `vgr` source reads the
-[Vårdcentraler i Vårdval vårdcentral CSV](https://vgregion.entryscape.net/store/7/resource/47)
-published by Västra Götalandsregionen. Its coverage is participating primary
-care centres in Västra Götaland. The
-[catalogue](https://www.dataportal.se/datasets/197_1241) lists the distribution
-under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/). The
-distribution is updated irregularly. Dataset metadata records the CSV
-modification time when available.
+Västra Götalandsregionen publishes two CSV distributions under
+[CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).
+
+| Facility type | Distribution | Coverage |
+| --- | --- | --- |
+| `primary_care_centre` (default) | [Vårdcentraler i Vårdval vårdcentral](https://www.dataportal.se/datasets/197_1241) | Participating primary care centres in Västra Götaland |
+| `hospital` | [Sjukhus](https://www.dataportal.se/datasets/197_1248) | Published hospital locations in Västra Götaland |
+
+The hospital CSV was last modified on 28 June 2024. The published points
+represent hospital locations and may reflect that source date. The CSV's
+`id` is carried as `source_id`. The hospital distribution provides no HSA-id
+field. Results and exports record the selected distribution and the CSV's
+reported modification time when available.
+
+The [hospital demo](../../demos/dataset_hospitals.py) selects
+`facility_type="hospital"` and plots each hospital in its own LOD2 city scene.
+The BKG TopPlusOpen bitmap is draped over the terrain. The demo also saves a
+zoomable HTML map of the published locations with `save_map()`.
 
 An empty result reports `outside_source_extent` when the requested bounds are
 wholly outside the bounding box of the published points, or `no_matches` when

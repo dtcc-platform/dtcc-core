@@ -9,13 +9,11 @@ from pydantic import Field, field_validator
 from ..common import warning
 from ..io._http import HttpTransportError
 from ..io.data.healthcare_facilities import (
-    VGR_CATALOG_URL,
-    VGR_COVERAGE,
     VGR_CRS,
-    VGR_CSV_URL,
-    VGR_FACILITY_TYPE,
+    VGR_DISTRIBUTIONS,
     VGR_LICENSE,
-    _download_vgr_facilities,
+    _download_vgr_csv,
+    _parse_vgr_csv,
 )
 from ..model import HealthcareFacilityCollection, Object, Point, Transform
 from .dataset import (
@@ -26,22 +24,24 @@ from .dataset import (
 )
 from .providers import provider_entry
 
-_LOADERS = {("vgr", VGR_FACILITY_TYPE): _download_vgr_facilities}
+_DISTRIBUTIONS = {("vgr", kind): item for kind, item in VGR_DISTRIBUTIONS.items()}
 
-_VGR_SOURCE = {
-    "name": "Vårdcentraler i Vårdval vårdcentral",
-    "role": "source_provider",
-    "url": VGR_CATALOG_URL,
-    "distribution_url": VGR_CSV_URL,
-    "source_terms_status": "verified",
-}
+
+def _source_entry(distribution):
+    return {
+        "name": distribution.name,
+        "role": "source_provider",
+        "url": distribution.catalog_url,
+        "distribution_url": distribution.csv_url,
+        "source_terms_status": "verified",
+    }
 
 
 class HealthcareFacilityArgs(DatasetBaseArgs):
     """Geographic bounds, data source, and type of healthcare facility."""
 
     source: Literal["vgr"] = Field("vgr", description="Data source identifier")
-    facility_type: Literal["primary_care_centre"] = Field(
+    facility_type: Literal["primary_care_centre", "hospital"] = Field(
         "primary_care_centre", description="Type of healthcare facility"
     )
     format: Literal["geojson"] | None = Field(
@@ -81,10 +81,10 @@ class HealthcareFacilitiesDataset(DatasetDescriptor):
     ]
     default_crs = VGR_CRS
     source_service = "VGR"
-    source = [_VGR_SOURCE]
+    source = [_source_entry(item) for item in _DISTRIBUTIONS.values()]
     provider = [provider_entry("vgr")]
     license = VGR_LICENSE
-    geographic_coverage = VGR_COVERAGE
+    geographic_coverage = "Västra Götaland, Sweden"
     collection_period = "CSV distribution modification time is recorded when supplied."
     update_frequency = "Irregular"
     data_types = ["vector", "points"]
@@ -94,7 +94,6 @@ class HealthcareFacilitiesDataset(DatasetDescriptor):
         "Select points within the requested bounds",
     ]
     presentation_limitations = [
-        "The VGR source covers primary care centres participating in Vårdval Vårdcentral.",
         "The published point extent is a bounding box and does not define the regional boundary.",
     ]
 
@@ -102,29 +101,52 @@ class HealthcareFacilitiesDataset(DatasetDescriptor):
         result = self._fetch(args)
         return geojson_bytes(result) if args.format == "geojson" else result
 
+    def create_context(self, args):
+        """Describe the distribution selected by the request."""
+        context = super().create_context(args)
+        distribution = _DISTRIBUTIONS[args.source, args.facility_type]
+        sources = [_source_entry(distribution), self.source_service]
+        context.metadata.source = sources
+        context.provenance.sources = sources
+        context.metadata.license = distribution.license
+        context.metadata.geographic_coverage = distribution.coverage
+        return context
+
     def _fetch(self, args):
+        distribution = _DISTRIBUTIONS[args.source, args.facility_type]
         result = HealthcareFacilityCollection(
             transform=Transform(srs=self.default_crs),
             attributes={
                 "source": args.source,
-                "source_url": VGR_CATALOG_URL,
-                "license": self.license,
+                "source_name": distribution.name,
+                "source_url": distribution.catalog_url,
+                "distribution_url": distribution.csv_url,
+                "license": distribution.license,
                 "source_crs": self.default_crs,
-                "geographic_coverage": self.geographic_coverage,
+                "geographic_coverage": distribution.coverage,
             },
         )
         try:
-            records, modified_at = _LOADERS[args.source, args.facility_type]()
+            response, modified_at = _download_vgr_csv(distribution)
+            if modified_at is not None:
+                result.attributes["source_modified_at"] = modified_at
+            records = _parse_vgr_csv(response, args.facility_type, distribution)
         except (HttpTransportError, ValueError, csv.Error) as exc:
             status = getattr(exc, "status", None)
             kind = getattr(exc, "kind", "invalid_response")
             if kind == "http_status" and status:
                 kind = f"http_{status // 100}xx"
-            message = f"Could not read the VGR healthcare facility distribution: {exc}"
+            source_details = distribution.license
+            if modified_at := result.attributes.get("source_modified_at"):
+                source_details += f", modified {modified_at}"
+            message = (
+                f"Could not read VGR's {distribution.name} distribution "
+                f"({distribution.csv_url}, {source_details}): {exc}"
+            )
             error = DatasetUpstreamError(
                 dataset=self.name,
                 operation="fetch_facilities",
-                target=VGR_CSV_URL,
+                target=distribution.csv_url,
                 failure_class=kind,
                 status_code=status,
                 message=message,
@@ -139,8 +161,6 @@ class HealthcareFacilitiesDataset(DatasetDescriptor):
             )
             return result
 
-        if modified_at is not None:
-            result.attributes["source_modified_at"] = modified_at
         bounds = self.parse_bounds(args.bounds)
         for easting, northing, attributes in records:
             if self.point_within_bounds(easting, northing, bounds):

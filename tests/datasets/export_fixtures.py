@@ -22,6 +22,7 @@ import rasterio
 from affine import Affine
 
 import dtcc_core.datasets as datasets
+from dtcc_core.builder import building_from_footprint
 from dtcc_core.datasets import attach_dataset_context
 from dtcc_core.datasets.printable_city_tiles import _layout, _realization
 from dtcc_core.io._http import Request, Response
@@ -50,6 +51,8 @@ from dtcc_core.model import (
     SensorCollection,
     StreamlineCollection,
     Surface,
+    TimeSeries,
+    TimeSeriesCollection,
     Transform,
     Tree,
     TreeCollection,
@@ -66,6 +69,18 @@ GEOREF = Affine(1.0, 0.0, X0, 0.0, -1.0, Y0)
 def context(name, **arguments):
     """Return the DatasetContext the named Dataset builds for BOUNDS."""
     dataset = datasets.get_dataset(name)
+    if name == "weather_history":
+        return dataset.create_context(
+            dataset.validate(
+                {
+                    "source": "open_meteo",
+                    "location": (X0, Y0),
+                    "start": "2020-01-01",
+                    "end": "2020-01-02",
+                    **arguments,
+                }
+            )
+        )
     return dataset.create_context(dataset.validate({"bounds": BOUNDS, **arguments}))
 
 
@@ -104,6 +119,27 @@ def _point_collection(cls, add, name, field, variant):
     collection = cls(attributes={"crs": "EPSG:3006"})
     getattr(collection, add)(member)
     return collection
+
+
+def _weather_history(variant, directory):
+    if variant == "empty":
+        return TimeSeriesCollection()
+    if variant != "populated":
+        _unknown(variant)
+    key = ("open_meteo:location", "air_temperature")
+    return TimeSeriesCollection(
+        series={
+            key: TimeSeries(
+                name=key[1],
+                unit="celsius",
+                times=["2020-01-01"],
+                values=[4.5],
+                association="sample",
+                role="reanalysis",
+            )
+        },
+        locations={key[0]: {"point": Point(x=X0, y=Y0), "crs": "EPSG:3006"}},
+    )
 
 
 def _sensors(variant, directory):
@@ -200,7 +236,11 @@ def _buildings(variant, directory):
         return BuildingCollection()
     if variant != "populated":
         _unknown(variant)
-    return BuildingCollection(buildings=[_building()])
+    building = _building()
+    # A LOD1 solid, the surface geometry a GLB is meshed from.
+    solid = building_from_footprint(_square(X0, Y0), 12.5)
+    building.add_geometry(solid.get_geometry(GeometryType.LOD1), GeometryType.LOD1)
+    return BuildingCollection(buildings=[building])
 
 
 def _city(variant, directory):
@@ -209,7 +249,11 @@ def _city(variant, directory):
     if variant != "populated":
         _unknown(variant)
     city = City()
-    city.add_building(_building())
+    # A terrain mesh under the LOD1 building, the geometry a GLB writes.
+    faces = np.array([[0, 1, 2], [0, 2, 3]])
+    city.add_terrain(Mesh(vertices=_square(X0 - 25.0, Y0 - 25.0, 100.0), faces=faces))
+    [building] = _buildings("populated", directory).buildings
+    city.add_building(building)
     return city
 
 
@@ -289,14 +333,14 @@ def _volume_mesh(variant, directory):
 
 
 def _point_cloud(variant, directory):
+    """Three classified points."""
     if variant == "empty":
         return PointCloud()
     if variant != "populated":
         _unknown(variant)
-    return PointCloud(
-        points=np.array([[X0, Y0, 1.0], [X0 + 1, Y0, 2.0], [X0, Y0 + 1, 3.0]]),
-        classification=np.array([2, 2, 5], dtype=np.uint8),
-    )
+    points = np.array([[X0, Y0, 1.0], [X0 + 1, Y0, 2.0], [X0, Y0 + 1, 3.0]])
+    classification = np.array([2, 2, 5], dtype=np.uint8)
+    return PointCloud(points=points, classification=classification)
 
 
 def _height_raster(variant, directory):
@@ -412,6 +456,8 @@ def _orthophoto_tiles(variant, directory):
 
 
 SMOKE = dict(bounds=BOUNDS, resolution=4, streamline_count=4, streamline_steps=20)
+# The smoke request in geographic coordinates, which a GLB refuses.
+SMOKE_WGS84 = {**SMOKE, "bounds": (11.98, 57.68, 11.99, 57.69), "crs": "EPSG:4326"}
 
 
 def _smoke(product):
@@ -430,6 +476,8 @@ def _smoke(product):
             return datasets.smoke(product=product, **SMOKE)
         if product != "field" and variant == "crs_resolvable":
             return datasets.smoke(product=product, crs=None, **SMOKE)
+        if product == "streamlines" and variant == "projected_metre_crs":
+            return datasets.smoke(product=product, **SMOKE_WGS84)
         if product == "slice" and variant == "slice_axis":
             return datasets.smoke(product=product, slice_axis="x", **SMOKE)
         if product == "slice" and variant == "translation_only_root_transform":
@@ -455,7 +503,7 @@ VIOLATIONS = {
         "translation_only_root_transform",
         "crs_resolvable",
     },
-    ("smoke", "streamlines"): {"crs_resolvable"},
+    ("smoke", "streamlines"): {"crs_resolvable", "projected_metre_crs"},
     ("calibration_grid", None): {"crs_resolvable"},
 }
 
@@ -520,6 +568,7 @@ PRODUCTS = {
     ("city_volume_mesh", None): _volume_mesh,
     ("air_quality", None): _sensors,
     ("weather", None): _sensors,
+    ("weather_history", None): _weather_history,
     ("hydrology", None): _sensors,
     ("ocean", None): _sensors,
     ("trees", "trees"): _trees,

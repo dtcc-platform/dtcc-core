@@ -40,7 +40,7 @@ EXPECTED_MODEL_METHODS = {
         "clean_footprints",
     ],
     "Building": ["clean_footprint", "get_footprint"],
-    "RoadNetwork": ["to_matrix", "to_surfaces"],
+    "RoadNetwork": ["car_travel_time", "to_matrix", "to_surfaces"],
     "Surface": ["mesh", "ray_intersection"],
     "MultiSurface": ["mesh", "to_polygon"],
 }

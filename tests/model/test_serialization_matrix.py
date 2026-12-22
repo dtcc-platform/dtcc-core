@@ -64,6 +64,7 @@ UNSUPPORTED = (
     "DatasetCollection",
     "DatasetValue",
     "PopulationGrid",
+    "TimeSeriesCollection",
 )
 SUPPORTED = OBJECTS + GEOMETRIES + VALUES
 

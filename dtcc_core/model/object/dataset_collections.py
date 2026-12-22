@@ -294,6 +294,7 @@ class BuildingCollection(Model):
     """
 
     web_geojson = True
+    web_glb = True
 
     buildings: list[Building] = field(default_factory=list)
 

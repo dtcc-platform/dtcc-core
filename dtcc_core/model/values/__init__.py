@@ -3,6 +3,7 @@ from .field import Field
 from .raster import Raster
 from .population_grid import PopulationGrid
 from .time_series import TimeSeries
+from .time_series_collection import TimeSeriesCollection
 
 
 __all__ = [
@@ -12,4 +13,5 @@ __all__ = [
     "PopulationGrid",
     "Raster",
     "TimeSeries",
+    "TimeSeriesCollection",
 ]

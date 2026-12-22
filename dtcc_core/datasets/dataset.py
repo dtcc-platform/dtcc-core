@@ -44,6 +44,7 @@ _FORMAT_KIND_MAP = {
     "xdmf": "mesh",
     "inp": "mesh",
     "bdf": "mesh",
+    "glb": "mesh",
     "las": "point_cloud",
     "laz": "point_cloud",
     "copc": "point_cloud",
@@ -66,6 +67,7 @@ _FORMAT_MEDIA_TYPE_MAP = {
     "shp.zip": "application/zip",
     "obj": "model/obj",
     "stl": "model/stl",
+    "glb": "model/gltf-binary",
     "vtk": "application/vnd.vtk",
     "vtu": "application/vnd.vtk.vtu+xml",
     "xdmf": "application/x-xdmf",
@@ -80,6 +82,7 @@ _FORMAT_MEDIA_TYPE_MAP = {
 
 _FORMAT_EXTENSION_MAP = {
     "cityjson": "city.json",
+    "glb": "glb",
 }
 
 
@@ -248,6 +251,10 @@ class DatasetDescriptor(ABC):
     # export(canonical=True, format=...), their Dataset argument and data
     # precondition constraints, export options, and exclusions with reasons.
     export_capabilities: Sequence[dict[str, Any]] = ()
+    # True when a negative face marker of the Dataset's Mesh means ground and
+    # a non-negative one a building; its GLB then has terrain and buildings
+    # nodes. Markers are free labels otherwise.
+    glb_ground_markers: bool = False
 
     def __init_subclass__(cls, register=True, **kwargs):
         """

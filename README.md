@@ -45,6 +45,7 @@ requires a graphical environment.
 
 ## Examples and documentation
 
+- [Car travel time](docs/road-network-travel-time.md) estimates travel to the fastest reachable destination.
 - [Structured meshes](docs/structured-meshes.md): unit-square and unit-cube mesh helpers.
 - [Demo catalog](demos/README.md): datasets and city-building workflows.
 - [Installation guide](docs/installation.md): compiler settings and optional backends.
