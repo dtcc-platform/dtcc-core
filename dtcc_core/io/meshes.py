@@ -451,7 +451,7 @@ def _save_meshio_mesh(mesh, path):
         cell_data=cell_data,
     )
     kwargs = {}
-    if path.suffix == ".stl":
+    if path.suffix.lower() == ".stl":
         kwargs["binary"] = True
     meshio.write(path, _mesh, **kwargs)
 

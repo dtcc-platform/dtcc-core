@@ -6,6 +6,15 @@ import pathlib
 from .logging import debug, error, info
 
 
+def _suffixes(path):
+    """Return the last and the last two suffixes of ``path``, in lowercase.
+
+    Format keys are lowercase, so ``CITY.JSON.ZIP`` matches ``.json.zip``.
+    """
+    suffixes = [suffix.lower() for suffix in path.suffixes]
+    return (suffixes[-1] if suffixes else ""), "".join(suffixes[-2:])
+
+
 def save(object, path, name, formats, format: str = None, *args, **kwargs):
     """
     Save an object using a registered format handler.
@@ -22,6 +31,7 @@ def save(object, path, name, formats, format: str = None, *args, **kwargs):
         Mapping of supported types to extension-handler dictionaries.
     format : str, optional
         Force a specific format (file extension), by default None.
+        Extensions match whatever their case.
     *args, **kwargs :
         Passed through to the selected saver.
 
@@ -42,16 +52,14 @@ def save(object, path, name, formats, format: str = None, *args, **kwargs):
     if format is not None:
         if not format.startswith("."):
             format = "." + format
+        format = format.lower()
         saver = formats[type(object)].get(format, None)
         if saver is None:
             error(
                 f"Unable to save {name} ({type(object).__name__}); format {format} not supported"
             )
     else:
-        path_suffix = path.suffix
-        two_level_suffix = (
-            "".join(path.suffixes[-2:]) if len(path.suffixes) >= 2 else path_suffix
-        )
+        path_suffix, two_level_suffix = _suffixes(path)
 
         if (
             path_suffix not in formats[type(object)]
@@ -79,7 +87,7 @@ def load(path, name, type, formats, *args, **kwargs):
     Parameters
     ----------
     path : str or pathlib.Path or list[str | pathlib.Path]
-        Path(s) to read from.
+        Path(s) to read from. Extensions match whatever their case.
     name : str
         Logical resource name (used in messages).
     type : type
@@ -103,13 +111,10 @@ def load(path, name, type, formats, *args, **kwargs):
         error(f'Unable to load {name}; type "{type.__name__}" not supported')
     if isinstance(path, (list, tuple)):
         path = [pathlib.Path(p) for p in path]
-        path_suffix = path[0].suffix
-        two_level_suffix = "".join(path[0].suffixes[-2:])  # e.g. ['.json.zip]
-
+        path_suffix, two_level_suffix = _suffixes(path[0])
     else:
         path = pathlib.Path(path)
-        path_suffix = path.suffix
-        two_level_suffix = "".join(path.suffixes[-2:])  # e.g. ['.json.zip]
+        path_suffix, two_level_suffix = _suffixes(path)
     if path_suffix not in formats[type] and two_level_suffix not in formats[type]:
         error(f"Unable to load {name}; format {path.suffix} not supported")
     debug(f"Loading {name} ({type.__name__}) from {path}")
