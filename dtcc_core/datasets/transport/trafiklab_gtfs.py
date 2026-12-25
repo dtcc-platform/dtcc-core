@@ -219,11 +219,12 @@ def _fetch_realtime_payload(
         response.raise_for_status()
         return response.content
     except requests.RequestException as exc:
-        # The request URL carries the API key, so the original exception is not
-        # chained: tracebacks would print it. The message keeps a redacted copy.
-        raise DatasetDescriptor.build_upstream_error(
+        error = DatasetDescriptor.build_upstream_error(
             "transit_vehicles", "fetch_gtfs_realtime", url, exc
-        ) from None
+        )
+    # The request URL carries the API key. Raising outside the handler keeps the
+    # original exception out of __context__; the message keeps a redacted copy.
+    raise error
 
 
 def _fetch_route_metadata(
@@ -239,15 +240,18 @@ def _fetch_route_metadata(
         return _read_routes_csv(cached.read_text(encoding="utf-8"))
 
     url = _static_url(operator, feed)
+    error = None
     try:
         response = requests.get(url, params={"key": api_key}, timeout=timeout_s)
         response.raise_for_status()
     except requests.RequestException as exc:
-        # The request URL carries the API key, so the original exception is not
-        # chained: tracebacks would print it. The message keeps a redacted copy.
-        raise DatasetDescriptor.build_upstream_error(
+        error = DatasetDescriptor.build_upstream_error(
             "transit_vehicles", "fetch_gtfs_static", url, exc
-        ) from None
+        )
+    if error is not None:
+        # The request URL carries the API key. Raising outside the handler keeps
+        # the original exception out of __context__; the message is redacted.
+        raise error
 
     try:
         with zipfile.ZipFile(io.BytesIO(response.content)) as archive:

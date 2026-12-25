@@ -655,7 +655,7 @@ def test_trafiklab_request_errors_do_not_expose_the_api_key(
     assert "s3cr3t-key" not in str(exc.value)
     assert "key=REDACTED" in str(exc.value)
     assert exc.value.__cause__ is None
-    assert exc.value.__suppress_context__
+    assert exc.value.__context__ is None
 
 
 def test_trafiklab_certificate_failure_is_not_transient(tmp_path, monkeypatch):
@@ -714,7 +714,7 @@ def test_vasttrafik_request_errors_do_not_expose_the_credential(fetch):
     assert "s3cr3t-credential" not in rendered
     assert "InvalidHeader" in str(exc.value)
     assert exc.value.__cause__ is None
-    assert exc.value.__suppress_context__
+    assert exc.value.__context__ is None
 
 
 def test_vasttrafik_strict_failure_does_not_expose_the_key(monkeypatch):

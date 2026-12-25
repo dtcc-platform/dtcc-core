@@ -162,15 +162,17 @@ def _fetch_token(
             raise ValueError("token response did not contain access_token")
         return token
     except requests.RequestException as exc:
-        # The key is in the Authorization header, which requests can repeat in
-        # its error text, so neither that text nor the original error is kept.
-        raise DatasetDescriptor.build_upstream_error(
+        error = DatasetDescriptor.build_upstream_error(
             "transit_vehicles",
             "fetch_vasttrafik_token",
             TOKEN_URL,
             exc,
             include_error_text=False,
-        ) from None
+        )
+    # The key is in the Authorization header, which requests can repeat in its
+    # error text. Neither that text nor the original error is kept: raising
+    # outside the handler keeps it out of __context__.
+    raise error
 
 
 def _resolve_authentication_key(explicit_key: str | None) -> str | None:
@@ -218,7 +220,7 @@ def _fetch_positions(
     except requests.RequestException as exc:
         response = getattr(exc, "response", None)
         if getattr(response, "status_code", None) == 403:
-            raise DatasetUpstreamError(
+            error = DatasetUpstreamError(
                 dataset="transit_vehicles",
                 operation="fetch_vasttrafik_positions",
                 target=POSITIONS_URL,
@@ -231,16 +233,19 @@ def _fetch_positions(
                     "the same application/key to Planera Resa v4 in the "
                     "Västtrafik developer portal."
                 ),
-            ) from None
-        # The token is in the Authorization header, which requests can repeat
-        # in its error text, so neither that text nor the original error is kept.
-        raise DatasetDescriptor.build_upstream_error(
-            "transit_vehicles",
-            "fetch_vasttrafik_positions",
-            POSITIONS_URL,
-            exc,
-            include_error_text=False,
-        ) from None
+            )
+        else:
+            error = DatasetDescriptor.build_upstream_error(
+                "transit_vehicles",
+                "fetch_vasttrafik_positions",
+                POSITIONS_URL,
+                exc,
+                include_error_text=False,
+            )
+    # The token is in the Authorization header, which requests can repeat in its
+    # error text. Neither that text nor the original error is kept: raising
+    # outside the handler keeps it out of __context__.
+    raise error
 
 
 def _parse_positions(data: Any) -> list[VehicleRecord]:
