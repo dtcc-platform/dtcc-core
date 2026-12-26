@@ -534,7 +534,6 @@ CASES = [
         "terrain_surface_mesh",
         "mesh",
         "sloped",
-        violates="flat_in_exported_frame",
         sources=_site(slope=0.05, footprints=False),
     ),
     Case("terrain_surface_mesh", "raster", sources=_site(footprints=False)),
@@ -547,7 +546,6 @@ CASES = [
     Case(
         "city_surface_mesh",
         label="extruded-buildings",
-        violates="flat_in_exported_frame",
         sources=_site(),
     ),
     Case("printable_city_tiles", arguments={"scale": 300}, sources=_site()),

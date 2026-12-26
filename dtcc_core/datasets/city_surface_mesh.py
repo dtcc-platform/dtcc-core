@@ -123,13 +123,8 @@ class CitySurfaceMeshDataset(DatasetDescriptor):
         {
             "product": None,
             "canonical": True,
-            "web_formats": ["geojson", "glb"],
-            "constraints": {
-                "geojson": {
-                    "arguments": {},
-                    "preconditions": ["flat_in_exported_frame"],
-                }
-            },
+            "web_formats": ["glb"],
+            "constraints": {},
             "options": {},
             "exclusions": [],
         },
