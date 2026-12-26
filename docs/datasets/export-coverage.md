@@ -26,7 +26,7 @@ and fails when this page differs.
 | `calibration_grid` | - | `CalibrationGrid` | yes | `geojson` | geojson: crs_resolvable | none |
 | `city` | - | `City` | yes | `geojson`, `glb` | none | none |
 | `city_flat_mesh` | - | `Mesh` | yes | `geojson`, `glb` | geojson: flat_in_exported_frame | none |
-| `city_surface_mesh` | - | `Mesh` | yes | `geojson`, `glb` | geojson: flat_in_exported_frame | none |
+| `city_surface_mesh` | - | `Mesh` | yes | `glb` | none | none |
 | `city_volume_mesh` | - | `VolumeMesh` | yes | none | none | geojson, png, tif: 3D-only product: no map-placed or RFC 7946 web form; glb: the browser form of a volume is a regular grid, which Core does not write yet |
 | `deso` | - | `DeSO` | yes | `geojson` | none | none |
 | `ferries` | - | `VehicleCollection` | yes | `geojson` | none | none |
@@ -47,7 +47,7 @@ and fails when this page differs.
 | `smoke` | `streamlines` | `StreamlineCollection` | yes | `geojson`, `glb` | geojson: crs_resolvable; glb: crs_resolvable, projected_metre_crs | none |
 | `space_syntax` | - | `RoadNetwork` | yes | `geojson` | none | none |
 | `statistical_localities` | - | `Object` | yes | none | none | geojson, png, tif: Use the dataset's GeoJSON export for locality polygons |
-| `terrain_surface_mesh` | `mesh` | `Mesh` | yes | `geojson`, `glb` | geojson: flat_in_exported_frame | none |
+| `terrain_surface_mesh` | `mesh` | `Mesh` | yes | `glb` | none | none |
 | `terrain_surface_mesh` | `raster` | `Raster` | yes | `png`, `tif` | none | none |
 | `trains` | - | `VehicleCollection` | yes | `geojson` | none | none |
 | `trams` | - | `VehicleCollection` | yes | `geojson` | none | none |
@@ -74,11 +74,9 @@ and fails when this page differs.
     positions can be converted to WGS84. When no declaration exists, the single
     CRS recorded in the Dataset context is used; zero or several raise.
   - `flat_in_exported_frame`: all z values of the mesh are equal after its
-    root transform. A mesh that varies in z is refused. `city_surface_mesh`
-    and `terrain_surface_mesh` with `product="mesh"` vary in z whenever they
-    are built from real terrain or buildings, so their GeoJSON export raises
-    `Mesh.to_geojson requires a flat mesh`; request `glb` for them.
-    `city_flat_mesh` is flat and exports GeoJSON.
+    root transform. A mesh that varies in z is refused. `city_flat_mesh` is
+    flat and exports GeoJSON; request `glb` for `city_surface_mesh` and
+    `terrain_surface_mesh` with `product="mesh"`.
   - `projected_metre_crs`: the source CRS is projected, with every axis in
     metres, as a GLB needs. `smoke` with `product="streamlines"` takes its
     CRS from the `crs` argument; a geographic one such as `EPSG:4326` exports
@@ -125,7 +123,8 @@ lists them. Their options are `field`, `band`, `colormap`, `value_range` and
 Mesh or streamlines that carry Fields. An option that does not apply to the
 chosen format raises before anything is written.
 `format="geojson"` or `format="glb"` on a product without that web format
-raises as well.
+raises as well, except that a completely level mesh from `city_surface_mesh`
+or `terrain_surface_mesh` still exports as GeoJSON.
 
 ## What a package contains
 

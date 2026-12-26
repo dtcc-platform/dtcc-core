@@ -534,7 +534,6 @@ CASES = [
         "terrain_surface_mesh",
         "mesh",
         "sloped",
-        violates="flat_in_exported_frame",
         sources=_site(slope=0.05, footprints=False),
     ),
     Case("terrain_surface_mesh", "raster", sources=_site(footprints=False)),
@@ -547,7 +546,6 @@ CASES = [
     Case(
         "city_surface_mesh",
         label="extruded-buildings",
-        violates="flat_in_exported_frame",
         sources=_site(),
     ),
     Case("printable_city_tiles", arguments={"scale": 300}, sources=_site()),
@@ -953,6 +951,19 @@ def test_python_only_temporal_collection_refuses_lossy_export(tmp_path, monkeypa
                 run.result.export(target, canonical=True, format=fmt)
             assert not target.exists()
         run.assert_not_rerun()
+
+
+@pytest.mark.parametrize(
+    "case_id",
+    ["terrain_surface_mesh-mesh-sloped", "city_surface_mesh-extruded-buildings"],
+)
+def test_mesh_with_relief_refuses_geojson(case_id, tmp_path, monkeypatch):
+    [case] = [case for case in CASES if case.id == case_id]
+    with producing(case, tmp_path, monkeypatch) as run:
+        target = tmp_path / "rejected.dtccpkg"
+        with pytest.raises(ValueError, match="requires a flat mesh"):
+            run.result.export(target, canonical=True, format="geojson")
+        assert not target.exists()
 
 
 def test_every_registered_product_has_its_cases():

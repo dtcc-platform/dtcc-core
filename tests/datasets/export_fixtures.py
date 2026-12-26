@@ -300,6 +300,14 @@ def _mesh(variant, directory):
     return mesh
 
 
+def _relief_mesh(variant, directory):
+    """The mesh of _mesh with its centre raised: a flat one exports as GeoJSON."""
+    mesh = _mesh(variant, directory)
+    if variant == "populated":
+        mesh.vertices[4, 2] = 10.0
+    return mesh
+
+
 def _printable_city_tiles(variant, directory):
     if variant == "empty":
         return Object()
@@ -495,8 +503,6 @@ def _smoke(product):
 
 # The constraint keys each product's fixture can violate.
 VIOLATIONS = {
-    ("terrain_surface_mesh", "mesh"): {"flat_in_exported_frame"},
-    ("city_surface_mesh", None): {"flat_in_exported_frame"},
     ("city_flat_mesh", None): {"flat_in_exported_frame"},
     ("smoke", "slice"): {
         "slice_axis",
@@ -560,9 +566,9 @@ PRODUCTS = {
     ("built_up", None): _built_up_raster,
     ("population_grid", None): _population_grid,
     ("city", None): _city,
-    ("terrain_surface_mesh", "mesh"): _mesh,
+    ("terrain_surface_mesh", "mesh"): _relief_mesh,
     ("terrain_surface_mesh", "raster"): _height_raster,
-    ("city_surface_mesh", None): _mesh,
+    ("city_surface_mesh", None): _relief_mesh,
     ("printable_city_tiles", None): _printable_city_tiles,
     ("city_flat_mesh", None): _mesh,
     ("city_volume_mesh", None): _volume_mesh,
