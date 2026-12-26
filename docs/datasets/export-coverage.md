@@ -123,7 +123,8 @@ lists them. Their options are `field`, `band`, `colormap`, `value_range` and
 Mesh or streamlines that carry Fields. An option that does not apply to the
 chosen format raises before anything is written.
 `format="geojson"` or `format="glb"` on a product without that web format
-raises as well.
+raises as well, except that a completely level mesh from `city_surface_mesh`
+or `terrain_surface_mesh` still exports as GeoJSON.
 
 ## What a package contains
 
