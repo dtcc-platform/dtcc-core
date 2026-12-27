@@ -305,16 +305,18 @@ def test_listing_includes_the_export_declaration():
             "smoke": datasets.smoke,
             "orthophoto": datasets.orthophoto,
             "point_cloud": datasets.point_cloud,
+            "city_flat_mesh": datasets.city_flat_mesh,
             "terrain_surface_mesh": datasets.terrain_surface_mesh,
         }
     )
     [smoke] = rows["synthetic"]
     [orthophoto, point_cloud] = rows["raw"]
-    [terrain] = rows["derived"]
+    [flat_mesh, terrain] = rows["derived"]
     assert smoke[-1] == (
         "field: none; slice: geojson*, png*, tif*; streamlines: geojson*, glb*"
     )
     assert orthophoto[-1] == "raster: png, tif; tiles: none"
     assert point_cloud[-1] == "glb"
-    assert terrain[-1] == "mesh: geojson*, glb; raster: png, tif"
+    assert flat_mesh[-1] == "geojson*, glb"
+    assert terrain[-1] == "mesh: glb; raster: png, tif"
     assert "Web export" in datasets.info(print=False)
