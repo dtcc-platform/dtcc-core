@@ -40,7 +40,7 @@ dependencies = [
     "dtcc-mesher @ git+https://github.com/dtcc-platform/dtcc-mesher.git@d9643e735097c719ebeab8bacc06f4ed1f9ae042",
 ]
 
-version = "0.9.8dev"
+version = "0.9.8"
 name = "dtcc-core"
 description = "DTCC Core"
 readme = "README.md"
