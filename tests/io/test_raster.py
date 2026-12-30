@@ -381,6 +381,50 @@ def test_cog_keeps_the_alpha_band(tmp_path):
         np.testing.assert_array_equal(src.read(4), data[..., 3])
 
 
+@pytest.mark.parametrize("dtype", [np.uint16, np.float32])
+@pytest.mark.parametrize(
+    "ext, options",
+    [("tif", {}), ("cog.tif", {"web_optimized": False})],
+    ids=["tif", "cog"],
+)
+def test_four_band_non_byte_alpha_labels_band_four(tmp_path, dtype, ext, options):
+    data = np.full((16, 16, 4), [10, 0, 10, 1], dtype=dtype)
+    path = tmp_path / f"rgba.{ext}"
+    sweref(data).save(path, alpha=True, **options)
+    with rasterio.open(path) as src:
+        assert src.colorinterp == (
+            ColorInterp.red,
+            ColorInterp.green,
+            ColorInterp.blue,
+            ColorInterp.alpha,
+        )
+        np.testing.assert_array_equal(np.moveaxis(src.read(), 0, -1), data)
+
+
+def test_lossless_cog_preserves_int64_near_nodata_and_transparent_rgb(tmp_path):
+    # int64 beyond float64 precision (2**53)
+    i64 = (2**53 + 1 + np.arange(256, dtype=np.int64)).reshape(16, 16)
+    p_i64 = tmp_path / "i64.cog.tif"
+    sweref(i64).save(p_i64, web_optimized=False)
+    assert_valid_cog(p_i64)
+    np.testing.assert_array_equal(io.load_raster(p_i64).data, i64)
+
+    # float32 one ULP above nodata
+    nd = np.float32(-9999.0)
+    near = np.full((16, 16), np.nextafter(nd, np.float32(0.0)), dtype=np.float32)
+    p_f32 = tmp_path / "near.cog.tif"
+    sweref(near, nodata=float(nd)).save(p_f32, web_optimized=False)
+    assert_valid_cog(p_f32)
+    np.testing.assert_array_equal(io.load_raster(p_f32).data, near)
+
+    # RGB values under alpha == 0
+    rgba = np.full((16, 16, 4), [10, 20, 30, 0], dtype=np.uint8)
+    p_rgba = tmp_path / "rgba0.cog.tif"
+    sweref(rgba).save(p_rgba, alpha=True, web_optimized=False)
+    assert_valid_cog(p_rgba)
+    np.testing.assert_array_equal(io.load_raster(p_rgba).data, rgba)
+
+
 def test_cog_without_crs_keeps_its_grid(tmp_path):
     data = dem()
     path = tmp_path / "dem.cog.tif"
@@ -473,6 +517,31 @@ def test_web_optimized_cog_refuses_a_raster_without_crs(tmp_path, crs):
     assert not path.exists()
 
 
+@pytest.mark.parametrize(
+    "transform",
+    [
+        Affine(1, 0, 1000, 0, 1, 1000),
+        Affine(-1, 0, 1512, 0, -1, 1512),
+        Affine.translation(1000, 1512) @ Affine.rotation(90) @ Affine.scale(1, -1),
+    ],
+    ids=["flipped_y", "flipped_x", "rotated"],
+)
+def test_web_optimized_cog_refuses_non_north_up_transform(tmp_path, transform):
+    raster = Raster(data=samples((64, 48, 3)), georef=transform, crs="EPSG:3857")
+    with pytest.raises(ValueError, match="north-up"):
+        raster.save(tmp_path / "out.cog.tif")
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("nodata", [42, 255])
+def test_web_optimized_cog_refuses_alpha_with_nodata(tmp_path, nodata):
+    with pytest.raises(ValueError, match="alpha=True.*nodata"):
+        sweref(samples((64, 48, 4)), nodata=nodata).save(
+            tmp_path / "out.cog.tif", alpha=True
+        )
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_cog_format_option_and_uppercase_suffix_write_cog(tmp_path):
     raster = sweref(dem())
     by_format, by_suffix = tmp_path / "out.tif", tmp_path / "out.COG.TIF"
@@ -490,7 +559,7 @@ def test_cog_removes_its_temporary_file_when_translation_fails(tmp_path, monkeyp
 
     monkeypatch.setattr("rio_cogeo.cogeo.cog_translate", fail)
     with pytest.raises(RuntimeError, match="translate failed"):
-        sweref(dem()).save(tmp_path / "out.cog.tif", web_optimized=False)
+        sweref(samples((64, 48, 3))).save(tmp_path / "out.cog.tif")
     assert list(tmp_path.iterdir()) == []
 
 

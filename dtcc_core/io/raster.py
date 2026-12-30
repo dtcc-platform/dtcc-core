@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 import rasterio
 import rasterio.merge
+import rasterio.shutil
 from PIL import Image
 from rasterio.env import get_gdal_config, set_gdal_config
 
@@ -142,6 +143,8 @@ def _geotiff_profile(raster: Raster, *, alpha: bool = False, **extra) -> dict:
         profile["nodata"] = raster.nodata
     if raster.channels > 1:
         profile["alpha"] = "YES" if alpha else "UNSPECIFIED"
+        if alpha and raster.channels == 4:
+            profile["photometric"] = "RGB"
     return profile
 
 
@@ -162,6 +165,39 @@ def _save_geotif(raster, path, alpha=False):
     return True
 
 
+def _validate_web_cog(raster: Raster, profile: dict, alpha: bool) -> None:
+    if raster.data.dtype != np.uint8:
+        raise ValueError(
+            "Web optimized COG requires uint8 data. Convert before exporting."
+        )
+    if "crs" not in profile:
+        raise ValueError("Web optimized COG requires a CRS to reproject from.")
+    t = raster.georef
+    if not (t.b == 0 and t.d == 0 and t.a > 0 and t.e < 0):
+        raise ValueError(
+            "Web optimized COG requires a north-up geotransform "
+            f"(got {tuple(t)[:6]}); use web_optimized=False to keep the "
+            "raster's grid."
+        )
+    if alpha and "nodata" in profile:
+        raise ValueError(
+            "Web optimized COG cannot combine alpha=True with a nodata value; "
+            "encode missing pixels in the alpha band and clear nodata, or "
+            "use web_optimized=False."
+        )
+    expected = (4,) if alpha else (1, 3)
+    if raster.channels not in expected:
+        hint = (
+            "alpha=True"
+            if not alpha and raster.channels == 4
+            else "web_optimized=False"
+        )
+        raise ValueError(
+            f"Web optimized COG requires {' or '.join(map(str, expected))} "
+            f"bands, not {raster.channels}; use {hint}."
+        )
+
+
 def _save_cog(
     raster: Raster,
     path: str | Path,
@@ -172,36 +208,12 @@ def _save_cog(
 
     ``web_optimized=True`` reprojects uint8 data to EPSG:3857 tiles compressed
     with JPEG (1 or 3 bands) or WebP (4 bands with ``alpha=True``); otherwise
-    the raster keeps its grid and is compressed with DEFLATE.
+    the raster keeps its grid, data type and values with DEFLATE compression.
     """
-    import morecantile
-    from rio_cogeo.cogeo import cog_translate
-    from rio_cogeo.profiles import cog_profiles
-
     path = Path(path)
     profile = _geotiff_profile(raster, alpha=alpha, tiled=True)
-
     if web_optimized:
-        if raster.data.dtype != np.uint8:
-            raise ValueError(
-                "Web optimized COG requires uint8 data. Convert before exporting."
-            )
-        if "crs" not in profile:
-            raise ValueError("Web optimized COG requires a CRS to reproject from.")
-        expected = (4,) if alpha else (1, 3)
-        if raster.channels not in expected:
-            hint = (
-                "alpha=True"
-                if not alpha and raster.channels == 4
-                else "web_optimized=False"
-            )
-            raise ValueError(
-                f"Web optimized COG requires {' or '.join(map(str, expected))} "
-                f"bands, not {raster.channels}; use {hint}."
-            )
-        cog_profile = cog_profiles.get("webp" if alpha else "jpeg")
-    else:
-        cog_profile = cog_profiles.get("deflate")
+        _validate_web_cog(raster, profile, alpha)
 
     # Only add an all-valid source mask when the raster has neither nodata
     # nor alpha; otherwise write_mask(True) would hide existing nodata pixels
@@ -226,20 +238,24 @@ def _save_cog(
                     # rio-cogeo tracks which reprojected pixels the source
                     # covers only for a source with a mask or alpha band.
                     tmp.write_mask(True)
-            with rasterio.open(source) as tmp:
-                cog_translate(
-                    tmp,
-                    path,
-                    cog_profile,
-                    tms=(
-                        morecantile.tms.get("WebMercatorQuad")
-                        if web_optimized
-                        else None
-                    ),
-                    add_mask=add_mask,
-                    in_memory=False,
-                    quiet=True,
-                )
+            if web_optimized:
+                import morecantile
+                from rio_cogeo.cogeo import cog_translate
+                from rio_cogeo.profiles import cog_profiles
+
+                cog_profile = cog_profiles.get("webp" if alpha else "jpeg")
+                with rasterio.open(source) as tmp:
+                    cog_translate(
+                        tmp,
+                        path,
+                        cog_profile,
+                        tms=morecantile.tms.get("WebMercatorQuad"),
+                        add_mask=add_mask,
+                        in_memory=False,
+                        quiet=True,
+                    )
+            else:
+                rasterio.shutil.copy(source, path, driver="COG", compress="DEFLATE")
     finally:
         set_gdal_config("GDAL_CACHEMAX", cache_limit)
         os.remove(source)
@@ -487,10 +503,11 @@ def save(raster: Raster, path, **kwargs):
     web_optimized : bool, optional
         ``.cog.tif`` (or ``format="cog.tif"``). True reprojects to EPSG:3857
         web mercator tiles compressed with JPEG, or WebP with ``alpha=True``,
-        for imagery shown on web maps; it needs uint8 data, a CRS, and 1 or 3
-        bands, or 4 with ``alpha=True``. False keeps the raster's grid, data
-        type and values and compresses with DEFLATE, as elevation and other
-        measured data need. Default True.
+        for imagery shown on web maps; it needs uint8 data, a CRS, a north-up
+        geotransform, and 1 or 3 bands, or 4 with ``alpha=True`` (without
+        ``nodata``). False keeps the raster's grid, data type and values and
+        compresses with DEFLATE, as elevation and other measured data need.
+        Default True.
     validate_schema : bool, optional
         ``.dtcc``. Check the model against its schema before saving.
         Default True.
