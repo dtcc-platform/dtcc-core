@@ -1061,7 +1061,7 @@ requires-dist = [
     { name = "rasterstats", specifier = ">=0.19.0,<1.0.0" },
     { name = "requests" },
     { name = "rich", specifier = ">=13.0.0" },
-    { name = "rio-cogeo", specifier = ">=7.0.3" },
+    { name = "rio-cogeo", specifier = ">=7.0.3,<8.0" },
     { name = "scikit-image", specifier = ">=0.25.2" },
     { name = "scipy", specifier = ">=1.13.0,<2.0.0" },
     { name = "shapely", specifier = ">=2.0.0,<3.0.0" },
