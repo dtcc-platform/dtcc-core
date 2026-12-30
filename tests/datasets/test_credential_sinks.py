@@ -6,6 +6,7 @@ import json
 import pickle
 import traceback
 import zipfile
+from typing import get_args
 
 import numpy as np
 import pytest
@@ -13,7 +14,7 @@ from pydantic import BaseModel, SecretStr, ValidationError
 
 import dtcc_core.datasets as datasets
 from dtcc_core.datasets import attach_dataset_context, qa
-from dtcc_core.datasets.dataset import DatasetDescriptor
+from dtcc_core.datasets.dataset import DatasetUpstreamError, _CredentialArgs
 from dtcc_core.datasets.presentation import format_dataset_context
 from dtcc_core.datasets.publish import DatasetUploadClient
 from dtcc_core.datasets.transport.base import TransportProviderResult, VehicleRecord
@@ -116,9 +117,11 @@ def assert_upload_clean(session):
 
 @pytest.fixture
 def fake_providers(monkeypatch):
+    """Replace both providers; returns the (provider, key) of each call."""
+    calls = []
+
     def trafiklab(**kwargs):
-        # The real key still reaches the provider.
-        assert kwargs["api_key"] in (TL, None)
+        calls.append(("trafiklab", kwargs["api_key"]))
         return TransportProviderResult(
             records=[VehicleRecord("v1", 12.0, 57.7, "trafiklab", mode="bus")],
             metadata={
@@ -129,16 +132,23 @@ def fake_providers(monkeypatch):
         )
 
     def vasttrafik(**kwargs):
-        assert kwargs["authentication_key"] in (VT, None)
+        calls.append(("vasttrafik", kwargs["authentication_key"]))
         return TransportProviderResult(metadata={"provider": "vasttrafik"})
 
     monkeypatch.setattr(TV, "fetch_trafiklab_gtfs_vehicles", trafiklab)
     monkeypatch.setattr(TV, "fetch_vasttrafik_vehicles", vasttrafik)
+    return calls
 
 
 @pytest.fixture
 def vehicles(fake_providers):
     return datasets.transit_vehicles(**KW)
+
+
+@pytest.mark.parametrize("provider, key", [("trafiklab", TL), ("vasttrafik", VT)])
+def test_provider_receives_the_real_key(fake_providers, provider, key):
+    datasets.transit_vehicles(**{**KW, "provider": provider})
+    assert fake_providers == [(provider, key)]
 
 
 def test_context_and_in_memory_views(vehicles):
@@ -264,8 +274,12 @@ def test_environment_credentials_stay_out_of_the_request(
 
 
 @pytest.mark.parametrize("strict_live", [False, True])
-@pytest.mark.parametrize("provider", ["trafiklab", "vasttrafik"])
-def test_upstream_failures_and_caches(provider, strict_live, monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "provider, failure_class", [("trafiklab", "connection"), ("vasttrafik", "request")]
+)
+def test_upstream_failures_and_caches(
+    provider, failure_class, strict_live, monkeypatch, tmp_path
+):
     """Real provider code against failing transport; caches land in tmp_path."""
     import requests
 
@@ -298,8 +312,9 @@ def test_upstream_failures_and_caches(provider, strict_live, monkeypatch, tmp_pa
         KW, provider=provider, include_static_metadata=True, strict_live=strict_live
     )
     if strict_live:
-        with pytest.raises(Exception) as exc:
+        with pytest.raises(DatasetUpstreamError) as exc:
             datasets.transit_vehicles(**kw)
+        assert exc.value.failure_class == failure_class
         assert_clean(str(exc.value) + "".join(traceback.format_exception(exc.value)))
         # Suppressed context still holds the raw request (URL or headers).
         chained, error = [], exc.value
@@ -309,19 +324,21 @@ def test_upstream_failures_and_caches(provider, strict_live, monkeypatch, tmp_pa
         assert_clean("".join(chained))
     else:
         result = datasets.transit_vehicles(**kw)
-        assert result.attributes["upstream_errors"]
+        errors = result.attributes["upstream_errors"]
+        assert [error["failure_class"] for error in errors] == [failure_class]
         assert_clean(json.dumps(result.attributes, default=str))
     assert_clean(tree_text(tmp_path))
 
 
 def _is_secret_field(field):
-    return SecretStr in getattr(field.annotation, "__args__", (field.annotation,))
+    types = set(get_args(field.annotation) or (field.annotation,))
+    return types - {type(None)} == {SecretStr}
 
 
 def test_every_credential_argument_is_secret_and_excluded():
-    """Guard: a new credential argument must be SecretStr with exclude=True."""
+    """Guard: a credential argument is SecretStr, excluded and on _CredentialArgs."""
     checked = []
-    for model in {d.ArgsModel for d in _registered()}:
+    for model in {d.ArgsModel for d in datasets.list().values()}:
         assert issubclass(model, BaseModel)
         for name, field in model.model_fields.items():
             words = name.lower().replace("-", "_").split("_")
@@ -337,17 +354,11 @@ def test_every_credential_argument_is_secret_and_excluded():
                     f"{model.__name__}.{name} is not SecretStr"
                 )
                 assert field.exclude, f"{model.__name__}.{name} lacks exclude=True"
+                assert issubclass(model, _CredentialArgs), (
+                    f"{model.__name__} has {name} but does not inherit _CredentialArgs"
+                )
     assert {"api_key", "vasttrafik_authentication_key"} <= set(checked)
 
 
 # Argument names that contain a credential word but carry no credential.
 _NOT_CREDENTIALS: set[str] = set()
-
-
-def _registered():
-    found = []
-    for name in dir(datasets):
-        value = getattr(datasets, name)
-        if isinstance(value, DatasetDescriptor):
-            found.append(value)
-    return found

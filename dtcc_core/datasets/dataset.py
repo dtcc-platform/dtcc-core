@@ -124,8 +124,7 @@ class DatasetBaseArgs(BaseModel):
 class _CredentialArgs(BaseModel):
     """Mixin for arguments that hold a credential: validation errors omit all input.
 
-    List it first among the bases. Declare each credential field as ``SecretStr``
-    with ``exclude=True``.
+    Declare each credential field as ``SecretStr`` with ``exclude=True``.
     """
 
     # Applies to str(exc) only; _without_input covers exc.errors() and exc.json().
