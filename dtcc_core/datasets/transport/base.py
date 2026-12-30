@@ -3,10 +3,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from ..dataset import DatasetUpstreamError
+from ..dataset import DatasetDescriptor, DatasetUpstreamError
 
 TransitMode = Literal["bus", "tram", "train", "metro", "ferry"]
 SUPPORTED_TRANSIT_MODES: tuple[str, ...] = ("bus", "tram", "train", "metro", "ferry")
@@ -131,3 +132,38 @@ def make_config_error(
         failure_class="configuration",
         message=message,
     )
+
+
+def request_with_credential(
+    send: Callable[..., Any],
+    url: str,
+    *,
+    operation: str,
+    read: Callable[[Any], Any],
+    **kwargs,
+) -> Any:
+    """Send a request that carries a credential and return ``read(response)``.
+
+    ``send`` is ``requests.get`` or ``requests.post`` and receives ``kwargs``.
+    A failure raises a DatasetUpstreamError that holds no request exception.
+    Its message redacts credentials in the URL. ``requests`` can repeat a header
+    value in its error text, so a request with ``headers`` omits that text.
+    """
+    import requests
+
+    try:
+        response = send(url, **kwargs)
+        response.raise_for_status()
+        return read(response)
+    # A header value outside latin-1 fails to encode, and that error holds it.
+    except (requests.RequestException, UnicodeEncodeError) as exc:
+        error = DatasetDescriptor.build_upstream_error(
+            "transit_vehicles",
+            operation,
+            url,
+            exc,
+            include_error_text="headers" not in kwargs,
+        )
+    # Raising outside the handler keeps exc out of __context__. "from None" keeps
+    # an exception the caller is already handling out of the traceback.
+    raise error from None

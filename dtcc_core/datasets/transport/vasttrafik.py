@@ -7,12 +7,13 @@ import os
 from datetime import UTC, datetime
 from typing import Any
 
-from ..dataset import DatasetDescriptor, DatasetUpstreamError
+from ..dataset import DatasetUpstreamError
 from .base import (
     TransportProviderResult,
     VehicleRecord,
     make_config_error,
     normalize_mode,
+    request_with_credential,
 )
 
 VASTTRAFIK_BBOX = (10.7, 57.0, 14.9, 59.5)
@@ -148,31 +149,18 @@ def _fetch_token(
     authentication_key: str,
     timeout_s: float,
 ):
-    try:
-        response = requests.post(
-            TOKEN_URL,
-            data={"grant_type": "client_credentials"},
-            headers={"Authorization": f"Basic {authentication_key}"},
-            timeout=timeout_s,
-        )
-        response.raise_for_status()
-        payload = response.json()
-        token = payload.get("access_token")
-        if not token:
-            raise ValueError("token response did not contain access_token")
-        return token
-    except requests.RequestException as exc:
-        error = DatasetDescriptor.build_upstream_error(
-            "transit_vehicles",
-            "fetch_vasttrafik_token",
-            TOKEN_URL,
-            exc,
-            include_error_text=False,
-        )
-    # The key is in the Authorization header, which requests can repeat in its
-    # error text. Neither that text nor the original error is kept: raising
-    # outside the handler keeps it out of __context__.
-    raise error
+    token = request_with_credential(
+        requests.post,
+        TOKEN_URL,
+        operation="fetch_vasttrafik_token",
+        read=lambda response: response.json().get("access_token"),
+        data={"grant_type": "client_credentials"},
+        headers={"Authorization": f"Basic {authentication_key}"},
+        timeout=timeout_s,
+    )
+    if not token:
+        raise ValueError("token response did not contain access_token")
+    return token
 
 
 def _resolve_authentication_key(explicit_key: str | None) -> str | None:
@@ -209,43 +197,32 @@ def _fetch_positions(
         "limit": 200,
     }
     try:
-        response = requests.get(
+        return request_with_credential(
+            requests.get,
             POSITIONS_URL,
+            operation="fetch_vasttrafik_positions",
+            read=lambda response: response.json(),
             params=params,
             headers={"Authorization": f"Bearer {token}"},
             timeout=timeout_s,
         )
-        response.raise_for_status()
-        return response.json()
-    except requests.RequestException as exc:
-        response = getattr(exc, "response", None)
-        if getattr(response, "status_code", None) == 403:
-            error = DatasetUpstreamError(
-                dataset="transit_vehicles",
-                operation="fetch_vasttrafik_positions",
-                target=POSITIONS_URL,
-                failure_class="http_4xx",
-                status_code=403,
-                message=(
-                    "Västtrafik returned 403 Forbidden for Planera Resa v4 "
-                    "positions. The authentication key is valid, but the "
-                    "application is not authorized for this endpoint. Subscribe "
-                    "the same application/key to Planera Resa v4 in the "
-                    "Västtrafik developer portal."
-                ),
-            )
-        else:
-            error = DatasetDescriptor.build_upstream_error(
-                "transit_vehicles",
-                "fetch_vasttrafik_positions",
-                POSITIONS_URL,
-                exc,
-                include_error_text=False,
-            )
-    # The token is in the Authorization header, which requests can repeat in its
-    # error text. Neither that text nor the original error is kept: raising
-    # outside the handler keeps it out of __context__.
-    raise error
+    except DatasetUpstreamError as exc:
+        if exc.status_code != 403:
+            raise
+    raise DatasetUpstreamError(
+        dataset="transit_vehicles",
+        operation="fetch_vasttrafik_positions",
+        target=POSITIONS_URL,
+        failure_class="http_4xx",
+        status_code=403,
+        message=(
+            "Västtrafik returned 403 Forbidden for Planera Resa v4 "
+            "positions. The authentication key is valid, but the "
+            "application is not authorized for this endpoint. Subscribe "
+            "the same application/key to Planera Resa v4 in the "
+            "Västtrafik developer portal."
+        ),
+    ) from None
 
 
 def _parse_positions(data: Any) -> list[VehicleRecord]:
