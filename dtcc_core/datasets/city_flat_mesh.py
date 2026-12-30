@@ -91,11 +91,12 @@ class CityFlatMeshDataset(DatasetDescriptor):
     data_category = "derived"
     result_kind = "mesh"
     python_return_type = "dtcc_core.model.Mesh"
+    glb_ground_markers = True
     export_capabilities = [
         {
             "product": None,
             "canonical": True,
-            "web_formats": ["geojson"],
+            "web_formats": ["geojson", "glb"],
             "constraints": {
                 "geojson": {
                     "arguments": {},

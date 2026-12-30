@@ -97,7 +97,7 @@ class PointCloudDataset(DatasetDescriptor):
         {
             "product": None,
             "canonical": True,
-            "web_formats": [],
+            "web_formats": ["glb"],
             "constraints": {},
             "options": {},
             "exclusions": [

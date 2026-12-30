@@ -63,7 +63,7 @@ class CityDataset(DatasetDescriptor):
         {
             "product": None,
             "canonical": True,
-            "web_formats": ["geojson"],
+            "web_formats": ["geojson", "glb"],
             "constraints": {},
             "options": {},
             "exclusions": [],

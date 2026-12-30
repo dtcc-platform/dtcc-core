@@ -38,6 +38,7 @@ from .city_volume_mesh import CityVolumeMeshDataset
 from .air_quality import AirQualityDataset
 from .trees import TreesDataset
 from .weather import WeatherDataset
+from .weather_history import WeatherHistoryDataset
 from .healthcare_facilities import HealthcareFacilitiesDataset
 from .hydrology import HydrologyDataset
 from .ocean import OceanDataset
@@ -54,6 +55,8 @@ from .transit_vehicles import (
     FerriesDataset,
 )
 from .deso import DeSODataset
+from .population_grid import PopulationGridDataset
+from .statistical_localities import StatisticalLocalitiesDataset
 from .built_up import BuiltUpDataset
 from .settlement_class import SettlementClassDataset
 from .smoke import SmokeDataset
@@ -86,6 +89,7 @@ city_volume_mesh = get_dataset("city_volume_mesh")
 air_quality = get_dataset("air_quality")
 trees = get_dataset("trees")
 weather = get_dataset("weather")
+weather_history = get_dataset("weather_history")
 healthcare_facilities = get_dataset("healthcare_facilities")
 hydrology = get_dataset("hydrology")
 ocean = get_dataset("ocean")
@@ -99,6 +103,8 @@ trains = get_dataset("trains")
 metros = get_dataset("metros")
 ferries = get_dataset("ferries")
 deso = get_dataset("deso")
+population_grid = get_dataset("population_grid")
+statistical_localities = get_dataset("statistical_localities")
 built_up = get_dataset("built_up")
 settlement_class = get_dataset("settlement_class")
 smoke = get_dataset("smoke")

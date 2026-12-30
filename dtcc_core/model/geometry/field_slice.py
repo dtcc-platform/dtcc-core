@@ -33,6 +33,8 @@ class FieldSlice(PointCloud):
     metadata_payload: dict[str, Any] = dataclass_field(default_factory=dict)
     default_artifact_format: str = "png"
     web_geojson = True
+    # A slice is a 2D product; PointCloud's GLB points do not apply to it.
+    web_glb = False
 
     def _summary_items(self):
         return super()._summary_items() + [

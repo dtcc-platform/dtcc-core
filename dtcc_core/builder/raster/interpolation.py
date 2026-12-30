@@ -1,6 +1,7 @@
 from logging import info
 
 import numpy as np
+from affine import Affine
 
 from ...model import Raster
 from ..register import register_model_method
@@ -98,14 +99,27 @@ def resample(raster: Raster, cell_size=None, scale=None, method="bilinear"):
     """
     Resample a raster to a new cell size or by a scale factor.
 
+    The resampled raster covers the same area as the input. Larger cells give
+    fewer pixels: doubling the cell size halves the number of rows and
+    columns. Rows follow the y cell size, columns the x cell size, and the
+    band axis of a multi-band raster is left unchanged.
+
+    The pixel count along each axis is rounded to a whole number, and the
+    bounds are kept exact. When the extent is not a multiple of the requested
+    cell size, the cell size of the result is therefore slightly different
+    from the one requested: a 10 m wide raster resampled to 3 m cells gets
+    3 columns of 10/3 m.
+
     Parameters
     ----------
     raster : Raster
         Raster to resample.
     cell_size : float, optional
-        New cell size in meters; overrides ``scale`` if provided.
+        New cell size in meters, used for both x and y; overrides ``scale``
+        if provided.
     scale : float, optional
-        Multiplicative factor for cell size; required if ``cell_size`` is None.
+        Multiplicative factor for the cell size along each axis; required if
+        ``cell_size`` is None. ``scale=2`` doubles the cell size.
     method : {"bilinear", "nearest", "cubic"}, optional
         Resampling method; default is "bilinear".
 
@@ -117,7 +131,9 @@ def resample(raster: Raster, cell_size=None, scale=None, method="bilinear"):
     Raises
     ------
     ValueError
-        If neither ``cell_size`` nor ``scale`` is provided, or if ``method`` is invalid.
+        If neither ``cell_size`` nor ``scale`` is provided, if the one used is
+        not positive, if ``method`` is invalid, or if the result would have no
+        rows or columns.
     """
     sample_methods = {
         "bilinear": 1,
@@ -134,18 +150,39 @@ def resample(raster: Raster, cell_size=None, scale=None, method="bilinear"):
     # `import dtcc_core` path. See issue #87.
     import scipy.ndimage
 
-    _raster = raster.copy()
+    old_x, old_y = abs(raster.cell_size[0]), abs(raster.cell_size[1])
     if cell_size is not None:
-        scale = cell_size / _raster.cell_size[0]
-    if scale == 1:
+        if not cell_size > 0:
+            raise ValueError(f"cell_size must be positive, got {cell_size}")
+        new_x = new_y = cell_size
+    else:
+        if not scale > 0:
+            raise ValueError(f"scale must be positive, got {scale}")
+        new_x, new_y = old_x * scale, old_y * scale
+
+    # Over a fixed area the pixel count goes as old cell size / new cell size.
+    # Rows follow y, columns follow x; any band axis keeps its length.
+    zoom = (old_y / new_y, old_x / new_x) + (1,) * (raster.data.ndim - 2)
+
+    _raster = raster.copy()
+    if all(z == 1 for z in zoom):
         return _raster
     _raster.data = scipy.ndimage.zoom(
-        _raster.data,
-        scale,
+        raster.data,
+        zoom,
         order=sample_methods[method],
         mode="nearest",
         grid_mode=True,
     )
-    _raster.georef *= _raster.georef.scale(scale, scale)
+    if _raster.height == 0 or _raster.width == 0:
+        raise ValueError(
+            f"Resampling {raster.height} rows x {raster.width} columns to "
+            f"cells of {new_x} (x) by {new_y} (y) leaves no rows or columns"
+        )
+    # Keep the origin and the extent; the cell size follows from the
+    # rounded pixel count.
+    _raster.georef = raster.georef @ Affine.scale(
+        raster.width / _raster.width, raster.height / _raster.height
+    )
 
     return _raster

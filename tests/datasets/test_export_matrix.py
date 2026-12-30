@@ -17,9 +17,12 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import parse_qsl, urlsplit
 
 import geopandas as gpd
+import httpx2
 import numpy as np
+import pygltflib
 import pytest
 from affine import Affine
 from rasterio.io import MemoryFile
@@ -36,13 +39,20 @@ from dtcc_core.io.data import deso as deso_data
 from dtcc_core.model import (
     Building,
     GeometryType,
+    Object,
     PointCloud,
+    PopulationGrid,
     Surface,
     Transform,
     exchange,
 )
 from tests.datasets.export_fixtures import BOUNDS as GRID_BOUNDS
-from tests.datasets.export_fixtures import PRODUCTS, SMOKE, vgr_http_client
+from tests.datasets.export_fixtures import (
+    PRODUCTS,
+    SMOKE,
+    SMOKE_WGS84,
+    vgr_http_client,
+)
 
 SMHI = Path(__file__).parent / "fixtures" / "smhi"
 CANONICAL_MODEL = "artifacts/model.dtcc"
@@ -52,6 +62,7 @@ VIOLATION_MESSAGES = {
     "translation_only_root_transform": "translation",
     "flat_in_exported_frame": "flat",
     "crs_resolvable": "source CRS",
+    "projected_metre_crs": "projected CRS in metres",
 }
 VOLUME_SKIP = (
     "the city_volume_mesh producer needs the optional `volume` extra "
@@ -149,6 +160,35 @@ def _parameter(url):
     return url.split("/parameter/")[1].split("/")[0]
 
 
+def _history_send(request, **kwargs):
+    url = urlsplit(str(request.url))
+    assert request.method == "GET"
+    assert url.scheme == "https" and url.netloc == "archive-api.open-meteo.com"
+    assert url.path == "/v1/archive"
+    params = dict(parse_qsl(url.query))
+    body = json.dumps(
+        {
+            "longitude": float(params["longitude"]),
+            "latitude": float(params["latitude"]),
+            "elevation": 10,
+            "utc_offset_seconds": 0,
+            "hourly_units": {
+                "time": "unixtime",
+                "temperature_2m": "°C",
+                "wind_speed_10m": "m/s",
+                "wind_direction_10m": "°",
+            },
+            "hourly": {
+                "time": [1577836800],
+                "temperature_2m": [4.5],
+                "wind_speed_10m": [3],
+                "wind_direction_10m": [270],
+            },
+        }
+    ).encode()
+    return httpx2.Response(200, content=body, request=request)
+
+
 def _weather(url, params=None, timeout_s=10.0):
     return _text("metobs", f"latest_hour_parameter_{_parameter(url)}.csv")
 
@@ -194,6 +234,23 @@ def _roads(bounds, provider="OSM", epsg="3006"):
 SCB_POPULATION_URL = (
     f"{deso_data.SCB_PXWEB_API_BASE_URL}/BE/BE0101/BE0101Y/FolkmDesoAldKon"
 )
+
+
+def _locality_polygons():
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    return gpd.GeoDataFrame(
+        {
+            "code": ["1480TC108"],
+            "name": ["Göteborg"],
+            "population": [684932],
+            "year": [2025],
+            "land_area_ha": [21500.0],
+        },
+        geometry=[box(319500, 6399500, 319600, 6399600)],
+        crs="EPSG:3006",
+    )
 
 
 def _deso_polygons(**_):
@@ -389,7 +446,7 @@ class Case:
     name: str
     product: str | None = None
     label: str = "populated"
-    bounds: tuple = SITE
+    bounds: tuple | None = SITE
     arguments: dict = field(default_factory=dict)
     sources: dict = field(default_factory=dict)
     watch: tuple = ()
@@ -429,7 +486,7 @@ def _smoke(product, label="populated", **more):
         "smoke",
         product,
         label,
-        bounds=GRID_BOUNDS,
+        bounds=more.pop("bounds", GRID_BOUNDS),
         arguments={**SMOKE_ARGUMENTS, **more.pop("arguments", {})},
         watch=SMOKE_WATCH[product],
         **more,
@@ -452,6 +509,18 @@ FETCH_TRAFIKLAB = {
 CRS_NONE = {"violates": "crs_resolvable", "label": "no-crs"}
 
 CASES = [
+    Case(
+        "weather_history",
+        bounds=None,
+        arguments={
+            "source": "open_meteo",
+            "location": (X0, Y0),
+            "start": "2020-01-01",
+            "end": "2020-01-01T01:00",
+            "cache_ttl_s": 0,
+        },
+        sources={"httpx2.Client.send": _history_send},
+    ),
     Case("point_cloud", sources=_site(footprints=False)),
     Case(
         "building_footprints",
@@ -465,7 +534,6 @@ CASES = [
         "terrain_surface_mesh",
         "mesh",
         "sloped",
-        violates="flat_in_exported_frame",
         sources=_site(slope=0.05, footprints=False),
     ),
     Case("terrain_surface_mesh", "raster", sources=_site(footprints=False)),
@@ -478,7 +546,6 @@ CASES = [
     Case(
         "city_surface_mesh",
         label="extruded-buildings",
-        violates="flat_in_exported_frame",
         sources=_site(),
     ),
     Case("printable_city_tiles", arguments={"scale": 300}, sources=_site()),
@@ -570,6 +637,14 @@ CASES = [
         check=_has_statistics,
     ),
     Case(
+        "statistical_localities",
+        sources={
+            "dtcc_core.datasets.statistical_localities.download_statistical_localities_geodataframe": lambda *_: (
+                _locality_polygons()
+            ),
+        },
+    ),
+    Case(
         "calibration_grid",
         bounds=GRID_BOUNDS,
         arguments={"divisions": 2},
@@ -594,6 +669,13 @@ CASES = [
     _smoke("slice", arguments={"crs": None}, **CRS_NONE),
     _smoke("streamlines"),
     _smoke("streamlines", arguments={"crs": None}, **CRS_NONE),
+    _smoke(
+        "streamlines",
+        "wgs84",
+        bounds=SMOKE_WGS84["bounds"],
+        arguments={"crs": "EPSG:4326"},
+        violates="projected_metre_crs",
+    ),
     Case(
         "orthophoto",
         "raster",
@@ -615,6 +697,14 @@ CASES = [
         sources={
             "dtcc_core.io.data.download_built_up": (
                 lambda **_: PRODUCTS["built_up", None]("populated", None)
+            )
+        },
+    ),
+    Case(
+        "population_grid",
+        sources={
+            "dtcc_core.io.data.download_population_grid": (
+                lambda **_: PRODUCTS["population_grid", None]("populated", None)
             )
         },
     ),
@@ -738,7 +828,8 @@ def producing(case, tmp_path, monkeypatch):
         producers[case.producer] = stack.enter_context(
             patch.object(dataset, case.producer, wraps=getattr(dataset, case.producer))
         )
-        arguments = {"bounds": case.bounds, **case.arguments}
+        arguments = {"bounds": case.bounds} if case.bounds is not None else {}
+        arguments.update(case.arguments)
         if case.product is not None:
             arguments["product"] = case.product
         result = dataset(**arguments)
@@ -764,6 +855,11 @@ def _read(package, path):
 
 
 def _assert_same_model(result, restored):
+    if isinstance(result, PopulationGrid):
+        # Its package holds the plain Raster that PopulationGrid.export writes.
+        raster = result.to_raster()
+        raster.dataset_context = result.dataset_context
+        result = raster
     assert type(restored) is type(result)
     assert restored.dataset_context == result.dataset_context
     assert exchange.dumps(restored) == exchange.dumps(result)
@@ -799,7 +895,9 @@ def _assert_artifacts(package, fmt=None):
             assert artifact.media_type == DatasetDescriptor.format_media_type(expected)
             assert artifact.derived_from == CANONICAL_MODEL
             assert (artifact.crs == "EPSG:4326") == (expected == "geojson")
-            assert (artifact.placement is not None) == (expected in {"png", "tif"})
+            assert (artifact.placement is not None) == (
+                expected in {"png", "tif", "glb"}
+            )
         else:
             assert artifact.role == "tile"
             assert artifact.media_type
@@ -814,7 +912,7 @@ def _assert_equal_artifacts(first, second):
         assert _read(first, artifact.path) == _read(second, artifact.path)
 
 
-def _assert_web_content(package, fmt):
+def _assert_web_content(package, fmt, case):
     [artifact] = [
         a for a in package.artifacts if a.role == "derived" and a.format == fmt
     ]
@@ -826,10 +924,46 @@ def _assert_web_content(package, fmt):
         assert "crs" not in payload
     elif fmt == "png":
         assert content.startswith(b"\x89PNG\r\n\x1a\n")
+    elif fmt == "glb":
+        assert content.startswith(b"glTF\x02\x00\x00\x00")
+        gltf = pygltflib.GLTF2.load_from_bytes(content)
+        [root] = gltf.scenes[gltf.scene].nodes
+        x, y, z = artifact.placement.origin
+        assert gltf.nodes[root].translation == [x, z, -y]
+        if case.tamper is None:  # a tampered result has left the request bounds
+            minx, miny, _, maxx, maxy, _ = artifact.placement.bounds
+            assert case.bounds[0] <= minx <= maxx <= case.bounds[2]
+            assert case.bounds[1] <= miny <= maxy <= case.bounds[3]
     else:
         with MemoryFile(content) as memory, memory.open() as tiff:
             assert tiff.crs is not None
             assert tiff.width * tiff.height > 0
+
+
+def test_python_only_temporal_collection_refuses_lossy_export(tmp_path, monkeypatch):
+    [case] = _cases(("weather_history", None))
+    with producing(case, tmp_path, monkeypatch) as run:
+        assert len(run.result) == 3
+        run.arm()
+        for fmt in (None, "geojson", "png", "tif", "glb"):
+            target = tmp_path / "unsupported.dtccpkg"
+            with pytest.raises(ValueError, match="unsupported"):
+                run.result.export(target, canonical=True, format=fmt)
+            assert not target.exists()
+        run.assert_not_rerun()
+
+
+@pytest.mark.parametrize(
+    "case_id",
+    ["terrain_surface_mesh-mesh-sloped", "city_surface_mesh-extruded-buildings"],
+)
+def test_mesh_with_relief_refuses_geojson(case_id, tmp_path, monkeypatch):
+    [case] = [case for case in CASES if case.id == case_id]
+    with producing(case, tmp_path, monkeypatch) as run:
+        target = tmp_path / "rejected.dtccpkg"
+        with pytest.raises(ValueError, match="requires a flat mesh"):
+            run.result.export(target, canonical=True, format="geojson")
+        assert not target.exists()
 
 
 def test_every_registered_product_has_its_cases():
@@ -881,7 +1015,7 @@ def test_web_format_exports_from_the_result_and_from_its_package(
 
     for exported in (package, original, again):
         _assert_artifacts(exported, None if exported is package else fmt)
-    _assert_web_content(original, fmt)
+    _assert_web_content(original, fmt, case)
     _assert_equal_artifacts(original, again)
     _assert_same_model(result, load_model_package(original.path))
     _assert_same_model(result, load_model_package(again.path))
@@ -921,7 +1055,10 @@ def test_canonical_only_product_round_trips(case, tmp_path, monkeypatch):
         again = restored.export(tmp_path / "restored.dtccpkg", canonical=True)
         run.assert_not_rerun()
 
-    assert any(len(getattr(result, a, ())) for a in ("cells", "points", "tiles"))
+    if type(result) is Object:
+        assert result.get_children(Object)
+    else:
+        assert any(len(getattr(result, a, ())) for a in ("cells", "points", "tiles"))
     _assert_artifacts(package)
     _assert_artifacts(again)
     _assert_equal_artifacts(package, again)

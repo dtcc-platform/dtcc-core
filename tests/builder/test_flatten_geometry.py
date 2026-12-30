@@ -7,6 +7,7 @@ from dtcc_core.model import (
     GeometryType,
     MultiSurface,
     Surface,
+    TimeSeries,
 )
 
 
@@ -144,3 +145,35 @@ def test_other_geometry_of_a_parent_and_its_children_is_combined(walls, floor_ro
     part.add_child(inner)
     building.add_child(part)
     assert len(building.flatten_geometry(GeometryType.LOD1).surfaces) == 4 + 2 + 1
+
+
+def _series():
+    return TimeSeries(
+        "temp", times=["2026-01-01"], values=[[1.0]], association="geometry"
+    )
+
+
+@pytest.mark.parametrize("part", [0, 1])
+@pytest.mark.parametrize("on_surface", [True, False])
+def test_children_are_combined_without_their_time_series(part, on_surface):
+    # Triangulation and merging refuse a time series they cannot transfer, so
+    # the combined geometry carries none, whichever part holds it.
+    building = Building()
+    sources = [MultiSurface(surfaces=[_square(x, 0, 5)]) for x in (0, 5)]
+    tagged = sources[part].surfaces[0] if on_surface else sources[part]
+    tagged.time_series.append(_series())
+    for source in sources:
+        child = BuildingPart()
+        child.add_geometry(source, GeometryType.LOD1)
+        building.add_child(child)
+
+    flat = building.flatten_geometry(GeometryType.LOD1)
+
+    assert len(flat.surfaces) == 2
+    assert not flat.time_series
+    assert not any(surface.time_series for surface in flat.surfaces)
+    assert all(
+        copy is not source.surfaces[0]
+        for copy, source in zip(flat.surfaces, sources, strict=True)
+    )
+    assert len(tagged.time_series) == 1

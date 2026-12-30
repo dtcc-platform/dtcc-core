@@ -49,6 +49,7 @@ class StreamlineCollection(Model):
     metadata_payload: dict[str, Any] = dataclass_field(default_factory=dict)
     default_artifact_format: str = "png"
     web_geojson = True
+    web_glb = True
 
     def _info_sections(self):
         from .._display import sample_section

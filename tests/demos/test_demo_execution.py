@@ -70,6 +70,8 @@ def test_demo_executes_cleanly(demo_name, preview_without_windows):
             loaded = load_city(preview_without_windows / "output/city.city.json")
             assert len(loaded.buildings) == len(buildings)
             assert sum(b.lod2 is not None for b in loaded.buildings) == len(lod2)
+    elif demo_name == "car_travel_time.py":
+        _check_car_travel_time_demo(result)
     elif demo_name == "dataset_healthcare_facilities.py":
         from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
@@ -109,6 +111,28 @@ def test_demo_executes_cleanly(demo_name, preview_without_windows):
         assert (
             preview_without_windows / "output/cityjson_lod2_surface_mesh.vtu"
         ).exists()
+
+
+def _check_car_travel_time_demo(result):
+    roads = result["roads"]
+    indices, seconds = result["destination_indices"], result["seconds"]
+    assert len(roads.edges) > 0 and "osm_way_id" in roads.attributes
+    assert len(indices) == len(seconds) == len(result["starts"])
+    assert np.any(indices >= 0)
+    np.testing.assert_array_equal(np.isfinite(seconds), indices >= 0)
+    collections = result["ax"].collections[1:]
+    markers = [artist for artist in collections if not hasattr(artist, "get_segments")]
+    assert len(markers) == len(indices) + len(result["destinations"])
+    drawn = [
+        artist.get_segments()
+        for artist in collections
+        if hasattr(artist, "get_segments")
+    ]
+    paths = [path for path in result["paths"] if path]
+    assert paths and len(drawn) == len(paths)
+    for drawn_segments, path in zip(drawn, paths, strict=True):
+        for drawn_segment, piece in zip(drawn_segments, path, strict=True):
+            np.testing.assert_allclose(drawn_segment, piece)
 
 
 def test_height_demo_keeps_three_roofs_in_one_block(preview_without_windows):

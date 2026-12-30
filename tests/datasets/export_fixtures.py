@@ -22,6 +22,7 @@ import rasterio
 from affine import Affine
 
 import dtcc_core.datasets as datasets
+from dtcc_core.builder import building_from_footprint
 from dtcc_core.datasets import attach_dataset_context
 from dtcc_core.datasets.printable_city_tiles import _layout, _realization
 from dtcc_core.io._http import Request, Response
@@ -44,11 +45,14 @@ from dtcc_core.model import (
     Object,
     Point,
     PointCloud,
+    PopulationGrid,
     Raster,
     RoadNetwork,
     SensorCollection,
     StreamlineCollection,
     Surface,
+    TimeSeries,
+    TimeSeriesCollection,
     Transform,
     Tree,
     TreeCollection,
@@ -65,6 +69,18 @@ GEOREF = Affine(1.0, 0.0, X0, 0.0, -1.0, Y0)
 def context(name, **arguments):
     """Return the DatasetContext the named Dataset builds for BOUNDS."""
     dataset = datasets.get_dataset(name)
+    if name == "weather_history":
+        return dataset.create_context(
+            dataset.validate(
+                {
+                    "source": "open_meteo",
+                    "location": (X0, Y0),
+                    "start": "2020-01-01",
+                    "end": "2020-01-02",
+                    **arguments,
+                }
+            )
+        )
     return dataset.create_context(dataset.validate({"bounds": BOUNDS, **arguments}))
 
 
@@ -103,6 +119,27 @@ def _point_collection(cls, add, name, field, variant):
     collection = cls(attributes={"crs": "EPSG:3006"})
     getattr(collection, add)(member)
     return collection
+
+
+def _weather_history(variant, directory):
+    if variant == "empty":
+        return TimeSeriesCollection()
+    if variant != "populated":
+        _unknown(variant)
+    key = ("open_meteo:location", "air_temperature")
+    return TimeSeriesCollection(
+        series={
+            key: TimeSeries(
+                name=key[1],
+                unit="celsius",
+                times=["2020-01-01"],
+                values=[4.5],
+                association="sample",
+                role="reanalysis",
+            )
+        },
+        locations={key[0]: {"point": Point(x=X0, y=Y0), "crs": "EPSG:3006"}},
+    )
 
 
 def _sensors(variant, directory):
@@ -152,6 +189,30 @@ def _deso(variant, directory):
     return deso
 
 
+def _statistical_localities(variant, directory):
+    root = Object(id="statistical_localities", attributes={"year": 2025})
+    root.transform.srs = "EPSG:3006"
+    if variant == "empty":
+        return root
+    if variant != "populated":
+        _unknown(variant)
+    child = Object(
+        id="1480TC108",
+        attributes={
+            "code": "1480TC108",
+            "name": "Göteborg",
+            "population": 684932,
+            "year": 2025,
+            "land_area_ha": 21500.0,
+        },
+    )
+    child.add_geometry(
+        MultiSurface(surfaces=[Surface(vertices=_square(X0, Y0))]), GeometryType.LOD0
+    )
+    root.add_child(child)
+    return root
+
+
 def _footprints(variant, directory):
     if variant == "empty":
         return FootprintCollection()
@@ -175,7 +236,11 @@ def _buildings(variant, directory):
         return BuildingCollection()
     if variant != "populated":
         _unknown(variant)
-    return BuildingCollection(buildings=[_building()])
+    building = _building()
+    # A LOD1 solid, the surface geometry a GLB is meshed from.
+    solid = building_from_footprint(_square(X0, Y0), 12.5)
+    building.add_geometry(solid.get_geometry(GeometryType.LOD1), GeometryType.LOD1)
+    return BuildingCollection(buildings=[building])
 
 
 def _city(variant, directory):
@@ -184,7 +249,11 @@ def _city(variant, directory):
     if variant != "populated":
         _unknown(variant)
     city = City()
-    city.add_building(_building())
+    # A terrain mesh under the LOD1 building, the geometry a GLB writes.
+    faces = np.array([[0, 1, 2], [0, 2, 3]])
+    city.add_terrain(Mesh(vertices=_square(X0 - 25.0, Y0 - 25.0, 100.0), faces=faces))
+    [building] = _buildings("populated", directory).buildings
+    city.add_building(building)
     return city
 
 
@@ -231,6 +300,14 @@ def _mesh(variant, directory):
     return mesh
 
 
+def _relief_mesh(variant, directory):
+    """The mesh of _mesh with its centre raised: a flat one exports as GeoJSON."""
+    mesh = _mesh(variant, directory)
+    if variant == "populated":
+        mesh.vertices[4, 2] = 10.0
+    return mesh
+
+
 def _printable_city_tiles(variant, directory):
     if variant == "empty":
         return Object()
@@ -264,14 +341,14 @@ def _volume_mesh(variant, directory):
 
 
 def _point_cloud(variant, directory):
+    """Three classified points."""
     if variant == "empty":
         return PointCloud()
     if variant != "populated":
         _unknown(variant)
-    return PointCloud(
-        points=np.array([[X0, Y0, 1.0], [X0 + 1, Y0, 2.0], [X0, Y0 + 1, 3.0]]),
-        classification=np.array([2, 2, 5], dtype=np.uint8),
-    )
+    points = np.array([[X0, Y0, 1.0], [X0 + 1, Y0, 2.0], [X0, Y0 + 1, 3.0]])
+    classification = np.array([2, 2, 5], dtype=np.uint8)
+    return PointCloud(points=points, classification=classification)
 
 
 def _height_raster(variant, directory):
@@ -284,6 +361,24 @@ def _height_raster(variant, directory):
     elif variant != "populated":
         _unknown(variant)
     return Raster(data=data, georef=GEOREF, crs="EPSG:3006", nodata=np.nan)
+
+
+def _population_grid(variant, directory):
+    """Persons per 1 km cell, with an empty cell and one outside Sweden."""
+    if variant == "empty":
+        return PopulationGrid()
+    data = np.array([[0.0, 120.0], [3400.0, np.nan]], dtype=np.float32)
+    if variant == "all_invalid":
+        data[:] = np.nan
+    elif variant != "populated":
+        _unknown(variant)
+    return PopulationGrid(
+        data=data,
+        georef=Affine(1000.0, 0.0, X0, 0.0, -1000.0, Y0),
+        crs="EPSG:3006",
+        nodata=np.nan,
+        year=2024,
+    )
 
 
 def _built_up_raster(variant, directory):
@@ -369,6 +464,8 @@ def _orthophoto_tiles(variant, directory):
 
 
 SMOKE = dict(bounds=BOUNDS, resolution=4, streamline_count=4, streamline_steps=20)
+# The smoke request in geographic coordinates, which a GLB refuses.
+SMOKE_WGS84 = {**SMOKE, "bounds": (11.98, 57.68, 11.99, 57.69), "crs": "EPSG:4326"}
 
 
 def _smoke(product):
@@ -387,6 +484,8 @@ def _smoke(product):
             return datasets.smoke(product=product, **SMOKE)
         if product != "field" and variant == "crs_resolvable":
             return datasets.smoke(product=product, crs=None, **SMOKE)
+        if product == "streamlines" and variant == "projected_metre_crs":
+            return datasets.smoke(product=product, **SMOKE_WGS84)
         if product == "slice" and variant == "slice_axis":
             return datasets.smoke(product=product, slice_axis="x", **SMOKE)
         if product == "slice" and variant == "translation_only_root_transform":
@@ -404,15 +503,13 @@ def _smoke(product):
 
 # The constraint keys each product's fixture can violate.
 VIOLATIONS = {
-    ("terrain_surface_mesh", "mesh"): {"flat_in_exported_frame"},
-    ("city_surface_mesh", None): {"flat_in_exported_frame"},
     ("city_flat_mesh", None): {"flat_in_exported_frame"},
     ("smoke", "slice"): {
         "slice_axis",
         "translation_only_root_transform",
         "crs_resolvable",
     },
-    ("smoke", "streamlines"): {"crs_resolvable"},
+    ("smoke", "streamlines"): {"crs_resolvable", "projected_metre_crs"},
     ("calibration_grid", None): {"crs_resolvable"},
 }
 
@@ -467,15 +564,17 @@ PRODUCTS = {
     ("building_footprints", None): _footprints,
     ("buildings", None): _buildings,
     ("built_up", None): _built_up_raster,
+    ("population_grid", None): _population_grid,
     ("city", None): _city,
-    ("terrain_surface_mesh", "mesh"): _mesh,
+    ("terrain_surface_mesh", "mesh"): _relief_mesh,
     ("terrain_surface_mesh", "raster"): _height_raster,
-    ("city_surface_mesh", None): _mesh,
+    ("city_surface_mesh", None): _relief_mesh,
     ("printable_city_tiles", None): _printable_city_tiles,
     ("city_flat_mesh", None): _mesh,
     ("city_volume_mesh", None): _volume_mesh,
     ("air_quality", None): _sensors,
     ("weather", None): _sensors,
+    ("weather_history", None): _weather_history,
     ("hydrology", None): _sensors,
     ("ocean", None): _sensors,
     ("trees", "trees"): _trees,
@@ -484,6 +583,7 @@ PRODUCTS = {
     ("space_syntax", None): _roads,
     **{(name, None): _vehicles for name in TRANSIT},
     ("deso", None): _deso,
+    ("statistical_localities", None): _statistical_localities,
     ("healthcare_facilities", None): _healthcare_facilities,
     ("smoke", "field"): _smoke("field"),
     ("smoke", "slice"): _smoke("slice"),

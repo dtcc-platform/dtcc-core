@@ -132,7 +132,9 @@ grid with band unit and description. `rendering` records the written `bands`
 (uint8 RGB(A) or GeoTIFF bands) or the hook's `field`, the colour-mapped `band`,
 `unit`, `value_range` and `colormap`, `transparent_nodata`, and the hook's
 `components` when given; re-export of a loaded package needs the export options
-again. Other derived artifacts leave all four unset. The manifest version stays
+again. A GLB artifact carries a mesh `placement` instead, and a mesh `rendering`
+when it carries a Field ([GLB artifacts](#glb-artifacts)); other derived
+artifacts leave all four unset. The manifest version stays
 `dtcc-dataset-manifest-v3`: both records are optional and omitted when absent,
 and packages without them load unchanged in the current reader. Readers older
 than this change reject a package carrying them (unknown manifest fields fail
@@ -194,6 +196,33 @@ only and refuses unbound and archive-bound tiles before opening any file. Re-exp
 of a collection loaded from an archive reads its members through `zipfile`. The
 tiles load and re-export after the original cache is gone.
 
+### GLB artifacts
+
+Canonical `format="glb"` adds a placed GLB (binary glTF 2.0) for 3D web viewers
+as a derived artifact. Like GeoJSON it is admitted per model type, by the class
+attribute `web_glb = True`: Mesh, BuildingCollection, City, PointCloud and
+StreamlineCollection. Every other type is refused before anything is written.
+`VolumeMesh` and `VolumeGrid` are not written as GLB: the browser form of a
+volume is a regular grid, which Core does not write yet. `FieldSlice` sets
+`web_glb = False` against its PointCloud base; a slice belongs with that grid
+form. A non-canonical `export(format="glb")` is refused; `Mesh.save` to `.glb`
+remains an ordinary mesh export with no placement record.
+
+Positions are float32 relative to an origin, which `MeshPlacement.origin`
+records and the root node's translation holds in glTF's y-up order. float32
+steps by 0.5 m at SWEREF 99 TM northings, so absolute coordinates must not reach
+the GPU: a viewer zeroes the root translation and places the scene from the
+manifest in double precision, and layers in one CRS align without reading each
+other's files. Heights stay absolute: a viewer takes its terrain from Core's
+terrain raster, and Core neither flattens nor offsets the geometry. A Field is
+written twice, as baked linear `COLOR_0`, which draws without viewer code under
+the scene's lights, and as raw float32 values, which a viewer can recolour and
+pick without a new file. Objects with identity are separate named nodes: one per
+building, with the attributes as `extras`, and `terrain` apart from `buildings`,
+so a viewer can pick a building or hide Core's ground under its own terrain. The
+frame, node layout and attributes are in
+[what a consumer reads](../datasets/export-coverage.md#glb).
+
 ## Compatibility and migration
 
 The original `dtcc.proto`, generated legacy bindings, `.pb`/`.pb2` routes and
@@ -215,6 +244,15 @@ and packages without them load unchanged in the current reader. Readers older
 than this change reject a package whose derived artifact carries `crs` or
 `bounds` ("Supplemental artifact must identify its canonical source"), so
 packages enriched with derived spatial metadata are not backward compatible.
+
+`MeshPlacement` and `MeshRendering`, the records of a GLB artifact, are a
+decision of the same kind: new optional models in the existing `placement` and
+`rendering` fields, without a manifest version bump. Readers older than this
+change reject a package that carries them, because the raster models do not
+admit them. This was accepted because packages without a GLB are unaffected, a
+version bump would make older readers reject those too, and DTCC Twin's manifest
+schema reads only `bounds_wgs84` of a placement and the `field`, `unit`,
+`value_range` and `colormap` of a rendering, which the mesh models also carry.
 
 The generated Python binding requires existing dependency `protobuf>=5.29.0,<6`.
 Regenerate only this schema with the development compiler `grpcio-tools==1.71.0`:
@@ -264,8 +302,9 @@ Nested dataset contexts are rejected, as for Field. Malformed data is rejected
 before replacing an existing model or file. Strict CityJSON export rejects
 time-series attachments because it has no mapping for them.
 
-Ordinary mesh exports (including OBJ, STL, VTK/VTU, XDMF and glTF/GLB) and model
-GeoJSON conversions write their documented geometry and static data subset.
+Ordinary mesh exports (including OBJ, STL, VTK/VTU, XDMF and glTF/GLB through
+`Mesh.save`), canonical GLB artifacts and model GeoJSON conversions write their
+documented geometry and static data subset.
 They omit attached time series and leave the source model unchanged. These
 derived formats do not preserve the complete model; use `.dtcc` for a temporal
 round trip. Strict CityJSON retains its rejection of unsupported attachments.

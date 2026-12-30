@@ -86,6 +86,9 @@ def clean_surface(s: Surface, tol=1e-2, smallest_surface=1e-2) -> Surface:
         # warning(f"Failed to clean surface.")
         return None
     else:
+        # The plane's +z is the surface normal, and buffering returns a clockwise
+        # exterior: wind it counter-clockwise so the surface keeps its facing.
+        surface_poly = shapely.geometry.polygon.orient(surface_poly, 1.0)
         # Add the z-coordinate back to the polygon since we lose them in the simplification
         sp_3d_ext = [(x, y, poly_z) for x, y in surface_poly.exterior.coords]
         sp_3d_holes = []

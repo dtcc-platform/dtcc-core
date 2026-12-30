@@ -13,7 +13,20 @@ from .logging import error, warning
 from .model import load_model, save_model
 
 
+def _same_nodata(a, b):
+    if a is None or b is None:
+        return a is b
+    return a == b or (np.isnan(a) and np.isnan(b))
+
+
 def _load_rasterio(path: Path | list, **kwargs):
+    """Load one GeoTIFF, or merge a list of them, into a `Raster`.
+
+    The raster's nodata is the file's nodata value, or that of the first file
+    of a list, which also fills the gaps between merged tiles; a list whose
+    files disagree on nodata logs a warning. A file without a nodata value,
+    including one that marks missing pixels with a mask, keeps the NaN default.
+    """
     raster = Raster()
     if not isinstance(path, list):
         path = Path(path)
@@ -31,6 +44,8 @@ def _load_rasterio(path: Path | list, **kwargs):
             raster.data = np.squeeze(data)
             raster.georef = src.transform
             raster.crs = str(src.crs) if src.crs else ""
+            if src.nodata is not None:
+                raster.nodata = float(src.nodata)
     else:
         if "merge_method" in kwargs:
             merge_method = kwargs["merge_method"]
@@ -39,11 +54,21 @@ def _load_rasterio(path: Path | list, **kwargs):
                 merge_method = "first"
         else:
             merge_method = "first"
-        data, transform = rasterio.merge.merge(path, method=merge_method)
-        raster.data = data.squeeze()
-        raster.georef = transform
         with rasterio.open(path[0]) as src:
             raster.crs = str(src.crs) if src.crs else ""
+            nodata = src.nodata
+        for other in path[1:]:
+            with rasterio.open(other) as src:
+                if not _same_nodata(src.nodata, nodata):
+                    warning(
+                        f"{other} has nodata {src.nodata}, but {path[0]} has "
+                        f"{nodata}; the merged raster uses {nodata}."
+                    )
+        data, transform = rasterio.merge.merge(path, method=merge_method, nodata=nodata)
+        raster.data = data.squeeze()
+        raster.georef = transform
+        if nodata is not None:
+            raster.nodata = float(nodata)
 
     return raster
 
@@ -58,6 +83,10 @@ def _load_csv(path, delimiter=",", **kwargs):
 def load(path, delimiter=",", *, validate_schema=True) -> Raster:
     """
     Load a raster file as a `Raster` object.
+
+    A GeoTIFF's nodata value becomes the raster's ``nodata``; a list of
+    GeoTIFFs is merged with the first file's nodata, and a warning is logged
+    if the files disagree.
 
     Parameters
     ----------
