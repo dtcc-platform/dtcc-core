@@ -37,7 +37,7 @@ def _build_open_meteo(args, result, client, lon, lat, errors):
             "timezone": "GMT",
         }
         if args.api_key:
-            query["apikey"] = args.api_key
+            query["apikey"] = args.api_key.get_secret_value()
         try:
             payload = client.json(endpoint, query)
             with _guard(endpoint):

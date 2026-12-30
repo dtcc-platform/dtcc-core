@@ -12,6 +12,7 @@ from pydantic import (
     Field,
     FiniteFloat,
     PrivateAttr,
+    SecretStr,
     StrictBool,
     ValidationError,
     field_validator,
@@ -68,7 +69,7 @@ class _WeatherHistoryQueryArgs(BaseModel):
     max_requests: int = Field(2000, gt=0)
     max_download_bytes: int = Field(100 * 1024 * 1024, gt=0)
     cache_ttl_s: FiniteFloat = Field(300.0, ge=0)
-    api_key: str | None = Field(None, exclude=True, repr=False)
+    api_key: SecretStr | None = Field(None, exclude=True, repr=False)
     _wgs84: tuple[float, float] = PrivateAttr()
 
     @model_validator(mode="before")
@@ -162,7 +163,7 @@ class _WeatherHistoryQueryArgs(BaseModel):
             if self.max_distance_m is not None:
                 raise ValueError("max_distance_m applies only to SMHI")
             self.model = "era5"
-            if self.api_key is not None and not self.api_key.strip():
+            if self.api_key is not None and not self.api_key.get_secret_value().strip():
                 raise ValueError("api_key must be non-empty when supplied")
         xy = reproject_array(np.array([[*self.location, 0.0]]), self.crs, "EPSG:4326")[
             0

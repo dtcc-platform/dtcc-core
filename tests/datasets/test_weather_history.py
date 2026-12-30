@@ -970,6 +970,8 @@ def test_transport_limits_and_cache(server):
 def test_api_key_is_excluded_from_context_and_failures(server):
     customer = "https://customer-archive-api.open-meteo.com/v1/archive"
     result = history(api_key="test-secret", cache_ttl_s=60)
+    url, query = server[1][0]
+    assert (url, query["apikey"]) == (customer, "test-secret")
     assert "api_key" not in result.dataset_context.request.parameters
     assert "test-secret" not in str(result.series_metadata)
     history(api_key="test-secret", cache_ttl_s=60)
@@ -986,6 +988,7 @@ def test_api_key_is_excluded_from_context_and_failures(server):
         ({"end": "2019-12-31"}, "Expected start < end"),
         ({"source": "smhi", "max_distance_m": 1000}, "apply only to Open-Meteo"),
         ({"api_key": ["test-secret"]}, "valid string"),
+        ({"api_key": "  "}, "must be non-empty"),
     ],
 )
 def test_api_key_is_excluded_from_validation_errors(updates, message):
