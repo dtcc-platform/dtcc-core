@@ -14,7 +14,6 @@ from pydantic import (
     PrivateAttr,
     SecretStr,
     StrictBool,
-    ValidationError,
     field_validator,
     model_validator,
 )
@@ -32,7 +31,7 @@ from ._weather_history import (
 )
 from ._weather_history_open_meteo import _build_open_meteo
 from ._weather_history_smhi import _build_smhi
-from .dataset import DatasetDescriptor
+from .dataset import DatasetDescriptor, _CredentialArgs
 from .providers import provider_entry
 from .weather import PARAMETER_NAMES, _resolve_parameter
 
@@ -181,7 +180,7 @@ class _WeatherHistoryQueryArgs(BaseModel):
         return self
 
 
-class WeatherHistoryDatasetArgs(_WeatherHistoryQueryArgs):
+class WeatherHistoryDatasetArgs(_CredentialArgs, _WeatherHistoryQueryArgs):
     """Historical weather at a point, with a half-open UTC time range.
 
     Locations use SWEREF99 TM by default; Bounds use their center and Z is ignored.
@@ -226,20 +225,6 @@ class WeatherHistoryDatasetArgs(_WeatherHistoryQueryArgs):
         if self.source != "smhi" and self.include_historical_locations:
             raise ValueError("include_historical_locations applies only to SMHI")
         return self
-
-    @model_validator(mode="wrap")
-    @classmethod
-    def _validate_without_credential_input(cls, values, handler):
-        try:
-            return handler(values)
-        except ValidationError as exc:
-            if isinstance(values, Mapping) and "api_key" not in values:
-                raise
-            # Model-level errors can attach the whole request as input.
-            sanitized = ValidationError.from_exception_data(
-                exc.title, exc.errors(include_input=False, include_url=False)
-            )
-        raise sanitized
 
 
 class WeatherHistoryDataset(DatasetDescriptor):

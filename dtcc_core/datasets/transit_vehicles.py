@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 
 import numpy as np
-from pydantic import ConfigDict, Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator
 
 from ..common import info, warning
 from ..common.progress import ProgressTracker, report_progress
@@ -28,7 +28,12 @@ from ..model.object import Object, VehicleCollection
 from ..model.values import Field as DtccField
 from ..reproject.bounds import bounds_to_wgs84, is_wgs84_crs
 from ..reproject.reproject import reproject_array
-from .dataset import DatasetBaseArgs, DatasetDescriptor, DatasetUpstreamError
+from .dataset import (
+    DatasetBaseArgs,
+    DatasetDescriptor,
+    DatasetUpstreamError,
+    _CredentialArgs,
+)
 from .providers import provider_entry
 from .transport.base import SUPPORTED_TRANSIT_MODES, TransitMode
 from .transport.trafiklab_gtfs import (
@@ -44,11 +49,8 @@ ProviderName = Literal["auto", "trafiklab", "vasttrafik"]
 GTFSFeed = Literal["regional", "sweden"]
 
 
-class TransitVehiclesArgs(DatasetBaseArgs):
+class TransitVehiclesArgs(_CredentialArgs, DatasetBaseArgs):
     """Arguments for the live public transport vehicle dataset."""
-
-    # Validation errors would otherwise echo a credential passed under a wrong name.
-    model_config = ConfigDict(hide_input_in_errors=True)
 
     modes: tuple[TransitMode, ...] | None = Field(
         None,

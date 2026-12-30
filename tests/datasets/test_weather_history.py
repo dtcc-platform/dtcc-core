@@ -3,6 +3,7 @@
 import copy
 import csv
 import json
+import traceback
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 import httpx2
@@ -983,22 +984,42 @@ def test_api_key_is_excluded_from_context_and_failures(server):
 
 
 @pytest.mark.parametrize(
-    "updates, message",
+    "updates, omitted, loc, message",
     [
-        ({"end": "2019-12-31"}, "Expected start < end"),
-        ({"source": "smhi", "max_distance_m": 1000}, "apply only to Open-Meteo"),
-        ({"api_key": ["test-secret"]}, "valid string"),
-        ({"api_key": "  "}, "must be non-empty"),
+        ({"end": "2019-12-31"}, None, (), "Expected start < end"),
+        (
+            {"source": "smhi", "max_distance_m": 1000},
+            None,
+            (),
+            "apply only to Open-Meteo",
+        ),
+        ({"api_key": ["test-secret"]}, None, ("api_key",), "valid string"),
+        ({"api_key": "  "}, None, (), "must be non-empty"),
+        ({"apikey": "test-secret"}, "api_key", ("apikey",), "Extra inputs"),
+        ({}, "start", ("start",), "Field required"),
     ],
 )
-def test_api_key_is_excluded_from_validation_errors(updates, message):
+def test_api_key_is_excluded_from_validation_errors(updates, omitted, loc, message):
+    args = {
+        "source": "open_meteo",
+        "location": (319000, 6399000),
+        "start": "2020-01-01",
+        "end": "2020-01-02",
+        "api_key": "test-secret",
+        **updates,
+    }
+    args.pop(omitted, None)
     with pytest.raises(ValidationError, match=message) as exc:
-        history(**{"api_key": "test-secret", **updates})
+        datasets.weather_history(**args)
 
     error = exc.value
+    assert [item["loc"] for item in error.errors()] == [loc]
     assert "test-secret" not in str(error)
     assert "test-secret" not in repr(error.errors())
     assert "test-secret" not in error.json()
+    assert "test-secret" not in "".join(traceback.format_exception(error))
+    assert error.__context__ is None
+    assert "input_value" not in str(error)
 
 
 @pytest.mark.parametrize(

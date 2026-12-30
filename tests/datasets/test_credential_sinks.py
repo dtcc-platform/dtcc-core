@@ -213,11 +213,40 @@ def test_logs_and_progress(fake_providers, caplog, capsys, monkeypatch):
     assert_clean(caplog.text + out.out + out.err)
 
 
-def test_validation_errors_do_not_echo_credentials(fake_providers):
-    for bad in ({"trafiklab_api_key": TL}, {"api_key": [TL]}):
-        with pytest.raises(ValidationError) as exc:
-            datasets.transit_vehicles(bounds=BOUNDS, crs="EPSG:4326", **bad)
-        assert_clean(str(exc.value))
+@pytest.mark.parametrize(
+    "kwargs, field, error_type",
+    [
+        (
+            {"bounds": BOUNDS, "trafiklab_api_key": TL},
+            "trafiklab_api_key",
+            "extra_forbidden",
+        ),
+        ({"bounds": BOUNDS, "api_key": [TL]}, "api_key", "string_type"),
+        (
+            {"bounds": BOUNDS, "vasttrafik_authentication_key": [VT]},
+            "vasttrafik_authentication_key",
+            "string_type",
+        ),
+        (
+            {"api_key": TL, "vasttrafik_authentication_key": VT},
+            "bounds",
+            "missing",
+        ),
+    ],
+    ids=["misspelled", "api_key_type", "vasttrafik_type", "missing_bounds"],
+)
+def test_validation_errors_do_not_echo_credentials(
+    fake_providers, kwargs, field, error_type
+):
+    with pytest.raises(ValidationError) as caught:
+        datasets.transit_vehicles(**kwargs)
+    exc = caught.value
+    assert_clean(str(exc))
+    assert_clean(repr(exc.errors()))
+    assert_clean(exc.json())
+    assert_clean("".join(traceback.format_exception(exc)))
+    assert exc.__context__ is None
+    assert [(e["loc"], e["type"]) for e in exc.errors()] == [((field,), error_type)]
 
 
 def test_environment_credentials_stay_out_of_the_request(

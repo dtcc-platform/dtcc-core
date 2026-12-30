@@ -9,7 +9,8 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic_core import core_schema
 
 from dtcc_core.model import Bounds
 from dtcc_core.model import Geometry as DTCCGeometry
@@ -118,6 +119,36 @@ class DatasetBaseArgs(BaseModel):
             if v[0] >= v[3] or v[1] >= v[4] or v[2] >= v[5]:
                 raise ValueError("Invalid bounds: min < max for all dimensions")
         return v
+
+
+class _CredentialArgs(BaseModel):
+    """Mixin for arguments that hold a credential: validation errors omit all input.
+
+    List it first among the bases. Declare each credential field as ``SecretStr``
+    with ``exclude=True``.
+    """
+
+    # Applies to str(exc) only; _without_input covers exc.errors() and exc.json().
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    @classmethod
+    def __get_pydantic_core_schema__(cls, source, handler):
+        # An inherited wrap validator would run inside a subclass's own model
+        # validators and miss their errors, so the whole schema is wrapped.
+        return core_schema.no_info_wrap_validator_function(
+            cls._without_input, handler(source)
+        )
+
+    @staticmethod
+    def _without_input(values, handler):
+        try:
+            return handler(values)
+        except ValidationError as exc:
+            # The input can be the whole request, or a credential under a wrong name.
+            sanitized = ValidationError.from_exception_data(
+                exc.title, exc.errors(include_input=False, include_url=False)
+            )
+        raise sanitized
 
 
 # Query parameters that carry credentials, such as Trafiklab's ``?key=``. The
