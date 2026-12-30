@@ -9,6 +9,7 @@ from dtcc_core.builder.pointcloud.filter import (
     find_points_in_polygons,
     points_in_polygons,
     remove_points_in_polygons,
+    z_range_filter,
 )
 from dtcc_core.model import Bounds, PointCloud, Surface
 
@@ -156,6 +157,58 @@ def test_native_polygon_selection_rejects_invalid_points(points):
 
     with pytest.raises(ValueError, match="points"):
         _dtcc_builder.points_in_polygons(points, [])
+
+
+Z_VALUES = np.array([-3.0, 0.0, 1.0, 5.0, 2.0, 7.0])
+
+
+def z_cloud():
+    """Six points in a line, with heights out of order and one class each."""
+    n = len(Z_VALUES)
+    points = np.column_stack([np.arange(n, dtype=float), np.zeros(n), Z_VALUES])
+    return PointCloud(points=points, classification=np.arange(n, dtype=np.uint8))
+
+
+@pytest.mark.parametrize(
+    "zmin, zmax, kept",
+    [
+        pytest.param(0.0, 5.0, [1, 2, 3, 4], id="bounds-are-kept"),
+        pytest.param(-10.0, 10.0, [0, 1, 2, 3, 4, 5], id="all-inside"),
+        pytest.param(10.0, 20.0, [], id="all-outside"),
+        pytest.param(2.0, None, [3, 4, 5], id="only-min"),
+        pytest.param(None, 1.0, [0, 1, 2], id="only-max"),
+    ],
+)
+def test_z_range_filter_keeps_points_in_range(zmin, zmax, kept):
+    pc = z_cloud()
+    expected = pc.points[kept]
+
+    result = z_range_filter(pc, zmin, zmax)
+
+    assert result is pc
+    np.testing.assert_array_equal(result.points, expected)
+    np.testing.assert_array_equal(result.classification, kept)
+
+
+@pytest.mark.parametrize(
+    "zmin, zmax, kept",
+    [
+        pytest.param(0.0, 5.0, [1, 2, 3, 4], id="some-inside"),
+        pytest.param(-10.0, 10.0, [0, 1, 2, 3, 4, 5], id="all-inside"),
+    ],
+)
+def test_z_filter_returns_new_cloud_and_leaves_input(zmin, zmax, kept):
+    pc = z_cloud()
+    points = pc.points.copy()
+    classification = pc.classification.copy()
+
+    result = pc.z_filter(zmin, zmax)
+
+    assert result is not pc
+    np.testing.assert_array_equal(result.points, points[kept])
+    np.testing.assert_array_equal(result.classification, kept)
+    np.testing.assert_array_equal(pc.points, points)
+    np.testing.assert_array_equal(pc.classification, classification)
 
 
 if __name__ == "__main__":

@@ -41,7 +41,9 @@ from dtcc_core.io.data import deso as deso_data
 from dtcc_core.model import (
     Building,
     GeometryType,
+    Object,
     PointCloud,
+    PopulationGrid,
     Surface,
     Transform,
     exchange,
@@ -241,6 +243,23 @@ def _roads(bounds, provider="OSM", epsg="3006"):
 SCB_POPULATION_URL = (
     f"{deso_data.SCB_PXWEB_API_BASE_URL}/BE/BE0101/BE0101Y/FolkmDesoAldKon"
 )
+
+
+def _locality_polygons():
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    return gpd.GeoDataFrame(
+        {
+            "code": ["1480TC108"],
+            "name": ["Göteborg"],
+            "population": [684932],
+            "year": [2025],
+            "land_area_ha": [21500.0],
+        },
+        geometry=[box(319500, 6399500, 319600, 6399600)],
+        crs="EPSG:3006",
+    )
 
 
 def _deso_polygons(**_):
@@ -537,7 +556,6 @@ CASES = [
         "terrain_surface_mesh",
         "mesh",
         "sloped",
-        violates="flat_in_exported_frame",
         sources=_site(slope=0.05, footprints=False),
     ),
     Case("terrain_surface_mesh", "raster", sources=_site(footprints=False)),
@@ -550,7 +568,6 @@ CASES = [
     Case(
         "city_surface_mesh",
         label="extruded-buildings",
-        violates="flat_in_exported_frame",
         sources=_site(),
     ),
     Case("printable_city_tiles", arguments={"scale": 300}, sources=_site()),
@@ -642,6 +659,14 @@ CASES = [
         check=_has_statistics,
     ),
     Case(
+        "statistical_localities",
+        sources={
+            "dtcc_core.datasets.statistical_localities.download_statistical_localities_geodataframe": lambda *_: (
+                _locality_polygons()
+            ),
+        },
+    ),
+    Case(
         "calibration_grid",
         bounds=GRID_BOUNDS,
         arguments={"divisions": 2},
@@ -694,6 +719,14 @@ CASES = [
         sources={
             "dtcc_core.io.data.download_built_up": (
                 lambda **_: PRODUCTS["built_up", None]("populated", None)
+            )
+        },
+    ),
+    Case(
+        "population_grid",
+        sources={
+            "dtcc_core.io.data.download_population_grid": (
+                lambda **_: PRODUCTS["population_grid", None]("populated", None)
             )
         },
     ),
@@ -844,6 +877,11 @@ def _read(package, path):
 
 
 def _assert_same_model(result, restored):
+    if isinstance(result, PopulationGrid):
+        # Its package holds the plain Raster that PopulationGrid.export writes.
+        raster = result.to_raster()
+        raster.dataset_context = result.dataset_context
+        result = raster
     assert type(restored) is type(result)
     assert restored.dataset_context == result.dataset_context
     assert exchange.dumps(restored) == exchange.dumps(result)
@@ -940,6 +978,19 @@ def test_python_only_temporal_collection_refuses_lossy_export(
         run.assert_not_rerun()
 
 
+@pytest.mark.parametrize(
+    "case_id",
+    ["terrain_surface_mesh-mesh-sloped", "city_surface_mesh-extruded-buildings"],
+)
+def test_mesh_with_relief_refuses_geojson(case_id, tmp_path, monkeypatch):
+    [case] = [case for case in CASES if case.id == case_id]
+    with producing(case, tmp_path, monkeypatch) as run:
+        target = tmp_path / "rejected.dtccpkg"
+        with pytest.raises(ValueError, match="requires a flat mesh"):
+            run.result.export(target, canonical=True, format="geojson")
+        assert not target.exists()
+
+
 def test_every_registered_product_has_its_cases():
     assert len({case.id for case in CASES}) == len(CASES)
     assert {(case.name, case.product) for case in CASES} == set(ENTRIES)
@@ -1029,7 +1080,10 @@ def test_canonical_only_product_round_trips(case, tmp_path, monkeypatch):
         again = restored.export(tmp_path / "restored.dtccpkg", canonical=True)
         run.assert_not_rerun()
 
-    assert any(len(getattr(result, a, ())) for a in ("cells", "points", "tiles"))
+    if type(result) is Object:
+        assert result.get_children(Object)
+    else:
+        assert any(len(getattr(result, a, ())) for a in ("cells", "points", "tiles"))
     _assert_artifacts(package)
     _assert_artifacts(again)
     _assert_equal_artifacts(package, again)

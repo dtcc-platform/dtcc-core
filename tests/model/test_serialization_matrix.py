@@ -63,6 +63,7 @@ UNEXPORTED_WRAPPERS = ("RasterTileCollection",)
 UNSUPPORTED = (
     "DatasetCollection",
     "DatasetValue",
+    "PopulationGrid",
     "TimeSeriesCollection",
 )
 SUPPORTED = OBJECTS + GEOMETRIES + VALUES

@@ -1,6 +1,8 @@
+import os
 import time
 from urllib.parse import urlparse
 
+import geopandas as gpd
 import pytest
 
 from dtcc_core.io.data import overpass, wrapper
@@ -587,6 +589,82 @@ def test_road_cache_ignores_legacy_records(monkeypatch):
 
     assert saved_records[-1]["version"] == overpass.ROAD_CACHE_VERSION
     assert saved_records[-1]["source_endpoint"] == "endpoint-2"
+
+
+def test_road_cache_downloads_again_over_a_previous_version_file(monkeypatch, tmp_path):
+    payload = {
+        overpass.OVERPASS_ENDPOINT_METADATA_KEY: "endpoint-1",
+        "elements": [
+            {
+                "type": "way",
+                "id": 200,
+                "nodes": [20, 21],
+                "geometry": [
+                    {"lat": 57.7000, "lon": 11.9700},
+                    {"lat": 57.7005, "lon": 11.9705},
+                ],
+                "tags": {"highway": "motorway"},
+            },
+        ],
+    }
+    downloads = []
+
+    def fake_query(query):
+        downloads.append(query)
+        return payload
+
+    monkeypatch.setattr(overpass, "query_overpass_with_failover", fake_query)
+    fresh = overpass.download_overpass_roads((0.0, 0.0, 1.0, 1.0))
+    downloads.clear()
+    xmin, ymin, xmax, ymax = (float(value) for value in fresh.total_bounds)
+    bbox = (xmin - 10.0, ymin - 10.0, xmax + 10.0, ymax + 10.0)
+
+    cache_dir = tmp_path / "downloaded_osm"
+    cache_dir.mkdir()
+    meta_path = str(tmp_path / "cache_metadata.json")
+    load, save = overpass.load_cache_metadata, overpass.save_cache_metadata
+    monkeypatch.setattr(overpass, "BASE_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(overpass, "CACHE_DIR", str(cache_dir))
+    monkeypatch.setattr(overpass, "load_cache_metadata", lambda: load(meta_path))
+    monkeypatch.setattr(
+        overpass, "save_cache_metadata", lambda records: save(records, meta_path)
+    )
+
+    # A version-4 file for the same bounds, named as version 4 named it, in
+    # which the untagged motorway is stored as two-way.
+    old_path = str(cache_dir / f"roads_{bbox[0]}_{bbox[1]}_{bbox[2]}_{bbox[3]}.gpkg")
+    stale = fresh.copy()
+    stale["oneway"] = False
+    stale.to_file(old_path, layer="roads", driver="GPKG")
+    old_record = {
+        "type": "roads",
+        "version": 4,
+        "bbox": list(bbox),
+        "filepath": os.path.relpath(old_path, tmp_path),
+        "layer": "roads",
+    }
+    save([old_record], meta_path)
+
+    roads, filename = overpass.get_roads_for_bbox(bbox)
+
+    assert len(downloads) == 1
+    assert roads["oneway"].tolist() == [True]
+    assert filename != old_path
+    assert os.path.basename(filename).startswith(
+        f"roads_v{overpass.ROAD_CACHE_VERSION}_"
+    )
+    assert gpd.read_file(old_path, layer="roads")["oneway"].tolist() == [False]
+    records = load(meta_path)
+    assert old_record in records
+    new_records = [r for r in records if r != old_record]
+    assert [r["filepath"] for r in new_records] == [os.path.relpath(filename, tmp_path)]
+    assert new_records[0]["version"] == overpass.ROAD_CACHE_VERSION
+
+    again, again_filename = overpass.get_roads_for_bbox(bbox)
+
+    assert len(downloads) == 1
+    assert again["oneway"].tolist() == [True]
+    assert again_filename == filename
 
 
 def test_download_roadnetwork_defaults_to_osm(monkeypatch):

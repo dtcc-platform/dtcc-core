@@ -1,6 +1,7 @@
 # Copyright(C) 2023 Anders Logg
 # Licensed under the MIT License
 
+import copy
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -87,7 +88,11 @@ class PointCloud(PointCloudBuilderMixin, PointcloudFilterMixin, Geometry):
 
     def remove_points(self, indices: np.ndarray) -> "PointCloud":
         """
-        Remove points and their vertex- or sample-associated time series values.
+        Remove points and their rows in per-point attributes, fields and time series.
+
+        Fields and time series associated with ``vertex`` or ``sample`` lose the
+        rows of the removed points; each is replaced by a copy. Those associated
+        with ``geometry`` stay as they are.
 
         Parameters
         ----------
@@ -98,6 +103,13 @@ class PointCloud(PointCloudBuilderMixin, PointcloudFilterMixin, Geometry):
         -------
         PointCloud
             This point cloud, with the points removed.
+
+        Raises
+        ------
+        ValueError
+            If a vertex- or sample-associated field or time series does not have
+            one row per point, or a field has another association or none. The
+            point cloud is left unchanged.
 
         """
         indices = np.array(indices).astype(int)
@@ -115,6 +127,7 @@ class PointCloud(PointCloudBuilderMixin, PointcloudFilterMixin, Geometry):
                     )
                 series = series._copy_with_values(series.values[:, keep])
             series_list.append(series)
+        field_list = [self._field_without_removed(item, keep) for item in self.fields]
 
         selected = {"points": self.points[keep]}
         for name in ("classification", "intensity", "return_number", "num_returns"):
@@ -124,8 +137,33 @@ class PointCloud(PointCloudBuilderMixin, PointcloudFilterMixin, Geometry):
         for name, values in selected.items():
             setattr(self, name, values)
         self.time_series = series_list
+        self.fields = field_list
         self.calculate_bounds()
         return self
+
+    def _field_without_removed(self, item, keep: np.ndarray):
+        """Return ``item`` with only the rows where ``keep`` is true.
+
+        A geometry-associated field is returned as it is. A vertex- or
+        sample-associated field is returned as a copy with the kept rows.
+        Any other field raises ``ValueError``.
+        """
+        if item.association == "geometry":
+            return item
+        if item.association not in ("vertex", "sample"):
+            raise ValueError(
+                f"Field {item.name!r} has association {item.association!r}; "
+                "removing points needs 'vertex', 'sample' or 'geometry'."
+            )
+        values = np.asarray(item.values)
+        if len(values) != len(self.points):
+            raise ValueError(
+                f"Field {item.name!r} has {len(values)} rows "
+                f"for {len(self.points)} points."
+            )
+        result = copy.copy(item)
+        result.values = values[keep]
+        return result
 
     def keep_points(self, indices: np.ndarray) -> "PointCloud":
         """

@@ -7,8 +7,8 @@ tracks native carriers, which support more numerical state than CityJSON exchang
 Status: 26 November 2026, wire **7**,
 standard schema **0.9.0**.
 This is the current inventory; the earlier phase-1 serialization tables are
-historical. It covers all 40 exported Model subclasses: 31 supported concrete
-roots, six root-only result wrappers, two explicitly unsupported result/container
+historical. It covers all 41 exported Model subclasses: 31 supported concrete
+roots, six root-only result wrappers, three explicitly unsupported result/container
 types and abstract Geometry, plus a seventh root-only result wrapper,
 RasterTileCollection, which is not exported.
 Model itself and module-visible Polygon are noted separately below.
@@ -89,6 +89,7 @@ derived caches.
 | TimeSeries | Name, unit, description, dim, association, role, typed values and UTC nanosecond timestamps; standalone or attached to geometry | TimeSeries metadata projected to schema; shapes, strictly increasing times and owner element counts checked natively |
 | Field | Values, name, unit, description, dim, association | Field metadata projected to schema; arrays and counts checked natively; temporal values use TimeSeries; general scenario axes missing |
 | Raster | Data array, six affine coefficients, nodata, CRS | Generic Entity; Terrain can associate schema-declared elevation interpretation by representation ID. Native DEM support is not a CityGML RasterRelief or CityJSON conversion |
+| PopulationGrid | **Unsupported as a Protobuf root**. Use `to_raster()` for standalone exchange. A canonical dataset package stores a `Raster` with the requested year and variable in its dataset context | No schema binding |
 | Bounds | Six finite ordered bounds | Generic Entity; standalone bounds or explicit representation, not cached Object extent |
 | Transform | SRS and affine 4x4 matrix | Generic Entity; local/global transform composition remains a separate model concern |
 | FieldSlice | Root-only result wrapper (kind 17): transient `Object` with ID `collection`, one `PointCloud` representation `samples` that is the slice's own geometry (points, classification, intensity and return arrays, the slice transform and every attached Field and TimeSeries), a `Bounds` representation `domain` when `domain_bounds` is set, and attributes `slice_axis`, `slice_position`, `resolution`, `axes`, `name`, `time`, `period`, `crs`, `include_z` and `metadata` | No binding; root validates as a generic `Object` and is restored as FieldSlice, never a plain PointCloud. Synthetic root slots must be default and representation LOD and role unset; `default_artifact_format` is a class default outside canonical state |
@@ -168,8 +169,8 @@ CityGML theme or external adapter must be implemented in this milestone.
    Additional themes require an explicit workflow and acceptance scope. New
    semantic subtypes can use YAML where the generic native carriers suffice;
    no CityGML-shaped Python hierarchy is required.
-3. The two unsupported wrappers/results (DatasetCollection, DatasetValue) fail
-   explicitly. A future durable workflow must decide whether to unwrap an existing
+3. DatasetCollection, DatasetValue and PopulationGrid reject direct Protobuf
+   exchange. A future durable workflow must decide whether to unwrap an existing
    model, retain a convenience result, or admit additional authoritative state.
    Downcasting merely to claim serialization coverage is not acceptable.
 4. Canonical v3 packages work through `export(canonical=True)`; default artifact-only

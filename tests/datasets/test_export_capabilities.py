@@ -8,6 +8,7 @@ import pytest
 
 import dtcc_core.datasets as datasets
 from dtcc_core.datasets import load_model_package, registry
+from dtcc_core.model import Raster
 from tests.datasets.export_fixtures import PRODUCTS, VIOLATIONS, build
 
 WEB_FORMATS = ("geojson", "png", "tif", "glb")
@@ -37,14 +38,18 @@ VIOLATION_MESSAGES = {
     "projected_metre_crs": "projected CRS in metres",
 }
 REASON_3D = "3D-only product: no map-placed or RFC 7946 web form"
+# Products whose package holds a plainer model than the Dataset returns.
+RESTORED_AS = {"population_grid": Raster}
 REASON_VOLUME_GLB = (
     "the browser form of a volume is a regular grid, which Core does not write yet"
 )
 VOLUMES = {("city_volume_mesh", None), ("smoke", "field")}
+REASON_LOCALITIES = "Use the dataset's GeoJSON export for locality polygons"
 REASON_TILES = (
     "tile collections have no web artifact; use the raster product for imagery"
 )
 REASON_HISTORY = "Temporal collection location and observation metadata have no exchange representation"
+REASON_LOCALITIES = "Use the dataset's GeoJSON export for locality polygons"
 
 BUILTINS = {
     name: dataset
@@ -77,7 +82,7 @@ def _derived(package):
 
 
 def test_every_builtin_dataset_declares_each_product():
-    assert len(BUILTINS) == 32
+    assert len(BUILTINS) == 34
     for name, dataset in BUILTINS.items():
         product = dataset.describe()["args_schema"]["properties"].get("product")
         expected = product["enum"] if product else [None]
@@ -89,10 +94,14 @@ def test_every_builtin_dataset_declares_each_product():
         reasons = [REASON_3D]
         if (name, entry["product"]) == ("orthophoto", "tiles"):
             reasons = [REASON_TILES]
+        elif (name, entry["product"]) == ("statistical_localities", None):
+            reasons = [REASON_LOCALITIES]
         elif (name, entry["product"]) in VOLUMES:
             reasons = [REASON_3D, REASON_VOLUME_GLB]
         elif name in ("weather_history", "weather_forecast"):
             reasons = [REASON_HISTORY]
+        elif name == "statistical_localities":
+            reasons = [REASON_LOCALITIES]
         assert [e["reason"] for e in entry["exclusions"]] in ([], reasons), name
 
 
@@ -140,7 +149,7 @@ def test_canonical_matches_the_populated_fixture(name, entry, tmp_path):
             _export(model, tmp_path, "pkg")
         return
     restored = load_model_package(_export(model, tmp_path, "pkg").path)
-    assert type(restored) is type(model)
+    assert type(restored) is RESTORED_AS.get(name, type(model))
 
 
 @pytest.mark.parametrize(
@@ -179,6 +188,7 @@ def test_empty_print_assembly_refuses_image_exports(fmt, tmp_path):
         ("terrain_surface_mesh", "raster"),
         ("trees", "raster"),
         ("built_up", None),
+        ("population_grid", None),
         ("settlement_class", None),
     ],
 )
@@ -295,16 +305,18 @@ def test_listing_includes_the_export_declaration():
             "smoke": datasets.smoke,
             "orthophoto": datasets.orthophoto,
             "point_cloud": datasets.point_cloud,
+            "city_flat_mesh": datasets.city_flat_mesh,
             "terrain_surface_mesh": datasets.terrain_surface_mesh,
         }
     )
     [smoke] = rows["synthetic"]
     [orthophoto, point_cloud] = rows["raw"]
-    [terrain] = rows["derived"]
+    [flat_mesh, terrain] = rows["derived"]
     assert smoke[-1] == (
         "field: none; slice: geojson*, png*, tif*; streamlines: geojson*, glb*"
     )
     assert orthophoto[-1] == "raster: png, tif; tiles: none"
     assert point_cloud[-1] == "glb"
-    assert terrain[-1] == "mesh: geojson*, glb; raster: png, tif"
+    assert flat_mesh[-1] == "geojson*, glb"
+    assert terrain[-1] == "mesh: glb; raster: png, tif"
     assert "Web export" in datasets.info(print=False)

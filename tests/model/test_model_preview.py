@@ -5,6 +5,7 @@ import pytest
 matplotlib.use("Agg", force=True)
 import matplotlib.pyplot as plt
 from affine import Affine
+from matplotlib.path import Path
 
 from dtcc_core.model import (
     City,
@@ -47,7 +48,11 @@ def test_object_preview_selects_detail_and_preserves_local_transform_and_holes()
     ax = city.plot(show=False)
     assert ax.name == "3d"
     assert 9 < ax.get_xlim()[0] < 10 and 12 < ax.get_xlim()[1] < 13
-    assert any("ring outlines" in text.get_text() for text in ax.texts)
+    ax.figure.canvas.draw()
+    (polygons,) = ax.collections
+    (path,) = polygons.get_paths()
+    assert np.count_nonzero(path.codes == Path.MOVETO) == 2
+    assert np.count_nonzero(path.codes == Path.CLOSEPOLY) == 2
     assert exchange.dumps(city) == before
     coarse = city.plot(lod="0", show=False)
     assert coarse.get_xlim()[0] > 990

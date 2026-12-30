@@ -37,6 +37,24 @@ def test_actual_city_generation_removes_corners(output):
 
 
 @pytest.mark.skipif(not is_tetgen_available(), reason="TetGen is not installed")
+def test_city_volume_mesh_keeps_the_city_coordinate_frame():
+    from dtcc_core.builder import build_city_volume_mesh
+
+    from .test_cleaning_meshing_integration import (
+        _assert_in_city_frame,
+        _city_in_utm32_with_offset,
+    )
+
+    city = _city_in_utm32_with_offset()
+
+    mesh = build_city_volume_mesh(
+        city, max_mesh_size=20.0, domain_height=40.0, report_mesh_quality=False
+    )
+
+    _assert_in_city_frame(mesh, city)
+
+
+@pytest.mark.skipif(not is_tetgen_available(), reason="TetGen is not installed")
 def test_tetgen_repairs_corners_when_boundary_markers_are_suppressed():
     surface = Mesh(
         vertices=np.array(

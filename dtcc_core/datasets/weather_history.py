@@ -2,7 +2,7 @@
 
 from typing import ClassVar, Literal
 
-from pydantic import Field, FiniteFloat, model_validator
+from pydantic import Field, FiniteFloat, StrictBool, model_validator
 
 from ._weather_dataset import (
     _WeatherDataset,
@@ -50,10 +50,21 @@ class WeatherHistoryDatasetArgs(_WeatherRequestArgs, _WeatherHistoryQueryArgs):
 
     max_days: int = Field(3660, gt=0)
     chunk_days: int = Field(31, ge=1, le=366)
+    include_historical_locations: StrictBool = Field(
+        False,
+        description=(
+            "SMHI only: read the position history of every station with data "
+            "for the requested parameters and dates, instead of only stations "
+            "whose catalogue position is within max_distance_m plus a 20 km "
+            "relocation margin"
+        ),
+    )
 
     def _check_window(self, start, end):
         if end - start > self.max_days * _DAY:
             raise ValueError("Historical weather exceeded max_days")
+        if self.source != "smhi" and self.include_historical_locations:
+            raise ValueError("include_historical_locations applies only to SMHI")
 
 
 class WeatherHistoryDataset(_WeatherDataset):
