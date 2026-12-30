@@ -7,10 +7,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
-from pydantic_core import core_schema
+from pydantic_core import ErrorType, PydanticCustomError, core_schema
 
 from dtcc_core.model import Bounds
 from dtcc_core.model import Geometry as DTCCGeometry
@@ -121,6 +121,9 @@ class DatasetBaseArgs(BaseModel):
         return v
 
 
+_BUILTIN_ERROR_TYPES = frozenset(get_args(ErrorType))
+
+
 class _CredentialArgs(BaseModel):
     """Mixin for arguments that hold a credential: validation errors omit all input.
 
@@ -144,10 +147,15 @@ class _CredentialArgs(BaseModel):
             return handler(values)
         except ValidationError as exc:
             # The input can be the whole request, or a credential under a wrong name.
-            sanitized = ValidationError.from_exception_data(
-                exc.title, exc.errors(include_input=False, include_url=False)
-            )
-        raise sanitized
+            title = exc.title
+            errors = exc.errors(include_input=False, include_url=False)
+        for error in errors:
+            # from_exception_data accepts any other type only as a PydanticCustomError.
+            if error["type"] not in _BUILTIN_ERROR_TYPES:
+                error["type"] = PydanticCustomError(
+                    error["type"], error["msg"], error.get("ctx")
+                )
+        raise ValidationError.from_exception_data(title, errors)
 
 
 # Query parameters that carry credentials, such as Trafiklab's ``?key=``. The

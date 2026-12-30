@@ -10,11 +10,15 @@ from typing import get_args
 
 import numpy as np
 import pytest
-from pydantic import BaseModel, SecretStr, ValidationError
+from pydantic import BaseModel, DirectoryPath, SecretStr, ValidationError
 
 import dtcc_core.datasets as datasets
 from dtcc_core.datasets import attach_dataset_context, qa
-from dtcc_core.datasets.dataset import DatasetUpstreamError, _CredentialArgs
+from dtcc_core.datasets.dataset import (
+    DatasetBaseArgs,
+    DatasetUpstreamError,
+    _CredentialArgs,
+)
 from dtcc_core.datasets.presentation import format_dataset_context
 from dtcc_core.datasets.publish import DatasetUploadClient
 from dtcc_core.datasets.transport.base import TransportProviderResult, VehicleRecord
@@ -34,10 +38,12 @@ CREDENTIAL_WORDS = (
     "key",
     "token",
     "secret",
-    "password",
+    "passw",
+    "pwd",
     "auth",
     "credential",
     "bearer",
+    "signature",
 )
 
 TV = importlib.import_module("dtcc_core.datasets.transit_vehicles")
@@ -259,6 +265,21 @@ def test_validation_errors_do_not_echo_credentials(
     assert [(e["loc"], e["type"]) for e in exc.errors()] == [((field,), error_type)]
 
 
+def test_custom_validation_errors_do_not_echo_credentials(tmp_path):
+    class Args(_CredentialArgs, DatasetBaseArgs):
+        folder: DirectoryPath
+
+    with pytest.raises(ValidationError) as caught:
+        Args(bounds=BOUNDS, folder=tmp_path / "missing", api_key=TL)
+    exc = caught.value
+    assert_clean(str(exc) + repr(exc.errors()) + exc.json())
+    assert exc.__context__ is None
+    assert [(e["loc"], e["type"]) for e in exc.errors()] == [
+        (("folder",), "path_not_directory"),
+        (("api_key",), "extra_forbidden"),
+    ]
+
+
 def test_environment_credentials_stay_out_of_the_request(
     fake_providers, monkeypatch, tmp_path
 ):
@@ -341,14 +362,10 @@ def test_every_credential_argument_is_secret_and_excluded():
     for model in {d.ArgsModel for d in datasets.list().values()}:
         assert issubclass(model, BaseModel)
         for name, field in model.model_fields.items():
-            words = name.lower().replace("-", "_").split("_")
-            if (
-                any(
-                    word in CREDENTIAL_WORDS or word.endswith(CREDENTIAL_WORDS)
-                    for word in words
-                )
-                and name not in _NOT_CREDENTIALS
-            ):
+            named = name not in _NOT_CREDENTIALS and any(
+                word in name.lower() for word in CREDENTIAL_WORDS
+            )
+            if named or "SecretStr" in repr(field.annotation):
                 checked.append(name)
                 assert _is_secret_field(field), (
                     f"{model.__name__}.{name} is not SecretStr"

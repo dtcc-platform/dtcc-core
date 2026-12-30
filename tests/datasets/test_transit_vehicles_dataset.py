@@ -638,7 +638,10 @@ def test_trafiklab_request_errors_do_not_expose_the_api_key(
         module, "_cached_routes_path", lambda operator, feed: tmp_path / "routes.csv"
     )
 
+    secret = "s3cr3t-key"
+
     def get(url, params=None, timeout=None):
+        assert params == {"key": secret}
         prepared = requests.Request("GET", url, params=params).prepare()
         response = requests.Response()
         response.status_code = 403
@@ -648,7 +651,6 @@ def test_trafiklab_request_errors_do_not_expose_the_api_key(
 
     monkeypatch.setattr(requests, "get", get)
 
-    secret = "s3cr3t-key"
     error = _isolated_upstream_error(
         lambda: getattr(module, fetch)(
             requests, operator="sl", feed="sl", api_key=secret, timeout_s=1.0

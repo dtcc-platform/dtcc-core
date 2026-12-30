@@ -1062,15 +1062,16 @@ def test_upload_package_maps_tls_failure_as_not_transient(tmp_path):
     assert not error.value.is_transient
 
 
-def test_upload_package_invalid_token_header_does_not_leak_token(tmp_path):
+@pytest.mark.parametrize("separator", ["\n", "\u2019"], ids=["newline", "non_latin1"])
+def test_upload_package_invalid_token_header_does_not_leak_token(tmp_path, separator):
     import traceback
 
     manifest_path, files, manifest = _write_package(tmp_path)
-    # requests rejects a header value with a newline before sending anything,
-    # and its error text repeats the value with the newline escaped.
+    # Both header values are rejected before a plain HTTP connection is opened,
+    # and the resulting exception holds the value.
     client = DatasetUploadClient(
-        "https://upload.example",
-        "fake\ns3cr3t-token",
+        "http://upload.invalid",
+        f"fake{separator}s3cr3t-token",
         session=requests.Session(),
     )
 
