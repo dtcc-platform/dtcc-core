@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 import numpy as np
 from pyproj import Geod
 
-from ._weather_history import _UNITS, _Client, _guard, _link, _output_point
+from ._weather_common import _UNITS, _Client, _guard, _link, _output_point
 from ._weather_history_smhi import _PARAMETERS, _ROOT, _interval
 from .dataset import DatasetDescriptor, DatasetUpstreamError
 

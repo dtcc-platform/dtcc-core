@@ -3,15 +3,13 @@
 from datetime import UTC, datetime, timedelta
 from typing import ClassVar, Literal
 
-from pydantic import Field
-
+from ._weather_common import WeatherForecastLimitError, _ns, _stamp
 from ._weather_dataset import (
     _WeatherDataset,
     _WeatherQueryArgs,
     _WeatherRequestArgs,
 )
-from ._weather_history import WeatherForecastLimitError, _ns, _stamp
-from ._weather_history_open_meteo import _BEST_MATCH
+from ._weather_open_meteo import _BEST_MATCH, _build_open_meteo
 from .providers import provider_entry
 
 _FORECAST_DAYS = 16
@@ -31,8 +29,6 @@ class _WeatherForecastQueryArgs(_WeatherQueryArgs):
 class WeatherForecastDatasetArgs(_WeatherRequestArgs, _WeatherForecastQueryArgs):
     """Hourly forecasts at a point over a half-open UTC interval."""
 
-    start: str = Field(description="First valid time to include, in UTC")
-    end: str = Field(description="Exclusive UTC end of the forecast interval")
     chunk_days: ClassVar[int] = _FORECAST_DAYS
 
     def _check_window(self, start, end):
@@ -65,6 +61,9 @@ class WeatherForecastDataset(_WeatherDataset):
         "Return one TimeSeries per parameter with output-CRS location metadata",
     ]
 
+    def _provider(self, args):
+        return _build_open_meteo, _BEST_MATCH.role, _BEST_MATCH.attribution
+
     def availability(
         self,
         *,
@@ -74,7 +73,7 @@ class WeatherForecastDataset(_WeatherDataset):
         parameters=None,
     ):
         """Describe the advertised forecast window without fetching a forecast."""
-        from ._weather_history_availability import _open_meteo_availability
+        from ._weather_availability import _open_meteo_availability
 
         args = _WeatherForecastQueryArgs._for_availability(
             source=source, location=location, crs=crs, parameters=parameters

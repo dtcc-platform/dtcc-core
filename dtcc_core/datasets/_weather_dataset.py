@@ -19,9 +19,7 @@ from pyproj import CRS
 
 from ..model import Bounds, Point, TimeSeries, TimeSeriesCollection
 from ..reproject.reproject import reproject_array
-from ._weather_history import _UNITS, _Client, _finish_health, _ns, _stamp
-from ._weather_history_open_meteo import _build_open_meteo
-from ._weather_history_smhi import _build_smhi
+from ._weather_common import _UNITS, _Client, _finish_health, _ns, _stamp
 from .dataset import DatasetDescriptor
 from .providers import provider_entry
 from .weather import PARAMETER_NAMES, _resolve_parameter
@@ -38,11 +36,21 @@ class _WeatherTimeSeries(TimeSeries):
         self.attributes = {} if attributes is None else dict(attributes)
 
 
+def _sanitize_validation_error(exc, data):
+    if isinstance(data, Mapping) and "api_key" not in data:
+        return exc
+    # Model-level errors can attach the whole request as input.
+    return ValidationError.from_exception_data(
+        exc.title, exc.errors(include_input=False, include_url=False)
+    )
+
+
 class _WeatherQueryArgs(BaseModel):
     """Point, parameter and transport settings shared by fetching and discovery."""
 
     model_config = ConfigDict(extra="forbid")
 
+    source: str
     location: tuple[FiniteFloat, FiniteFloat] = Field(
         description="Coordinate tuple, Point or Bounds center, interpreted in crs (default SWEREF99 TM)"
     )
@@ -55,6 +63,25 @@ class _WeatherQueryArgs(BaseModel):
     cache_ttl_s: FiniteFloat = Field(300.0, ge=0)
     api_key: str | None = Field(None, exclude=True, repr=False)
     _wgs84: tuple[float, float] = PrivateAttr()
+
+    def __init__(self, /, **data):
+        try:
+            super().__init__(**data)
+        except ValidationError as exc:
+            sanitized = _sanitize_validation_error(exc, data)
+            if sanitized is exc:
+                raise
+            raise sanitized from None
+
+    @classmethod
+    def model_validate(cls, obj, *args, **kwargs):
+        try:
+            return super().model_validate(obj, *args, **kwargs)
+        except ValidationError as exc:
+            sanitized = _sanitize_validation_error(exc, obj)
+            if sanitized is exc:
+                raise
+            raise sanitized from None
 
     @model_validator(mode="before")
     @classmethod
@@ -169,8 +196,8 @@ class _WeatherQueryArgs(BaseModel):
 class _WeatherRequestArgs(BaseModel):
     """Time interval and observation budget added to each provider query."""
 
-    start: str
-    end: str
+    start: str = Field(description="Inclusive UTC start of the interval")
+    end: str = Field(description="Exclusive UTC end of the interval")
     max_observations: int = Field(2_000_000, gt=0)
 
     @field_validator("start", "end", mode="before")
@@ -194,20 +221,6 @@ class _WeatherRequestArgs(BaseModel):
 
     def _check_window(self, start, end):
         raise NotImplementedError
-
-    @model_validator(mode="wrap")
-    @classmethod
-    def _redact_api_key(cls, values, handler):
-        try:
-            return handler(values)
-        except ValidationError as exc:
-            if isinstance(values, Mapping) and "api_key" not in values:
-                raise
-            # Model-level errors can attach the whole request as input.
-            sanitized = ValidationError.from_exception_data(
-                exc.title, exc.errors(include_input=False, include_url=False)
-            )
-        raise sanitized
 
 
 class _WeatherDataset(DatasetDescriptor, register=False):
@@ -257,13 +270,11 @@ class _WeatherDataset(DatasetDescriptor, register=False):
         context.metadata.data_types = [kind, self.name]
         return context
 
+    def _provider(self, args):
+        raise NotImplementedError
+
     def build(self, args):
-        if args.source == "smhi":
-            builder, role, attribution = _build_smhi, "observed", "SMHI"
-        else:
-            builder = _build_open_meteo
-            role = args._open_meteo.role
-            attribution = args._open_meteo.attribution
+        builder, role, attribution = self._provider(args)
         point = Point(x=args.location[0], y=args.location[1])
         point.transform.srs = args.crs
         result = TimeSeriesCollection(

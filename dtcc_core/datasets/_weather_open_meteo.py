@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ._weather_history import _DAY, _guard, _ns, _output_point, _store
+from ._weather_common import _DAY, _guard, _ns, _output_point, _store
 from .dataset import DatasetUpstreamError
 
 _VARIABLES = {
@@ -21,6 +21,8 @@ class _OpenMeteoProduct:
     attribution: str
     documentation: str
     endpoint: str
+    explicit_model: bool
+    description_template: str
 
     @property
     def source(self):
@@ -33,6 +35,8 @@ _ERA5 = _OpenMeteoProduct(
     attribution="Open-Meteo and ECMWF ERA5",
     documentation="https://open-meteo.com/en/docs/historical-weather-api",
     endpoint="archive-api.open-meteo.com/v1/archive",
+    explicit_model=True,
+    description_template="ERA5 {variable} sampled through Open-Meteo",
 )
 _BEST_MATCH = _OpenMeteoProduct(
     name="Open-Meteo Weather Forecast",
@@ -40,12 +44,13 @@ _BEST_MATCH = _OpenMeteoProduct(
     attribution="Open-Meteo",
     documentation="https://open-meteo.com/en/docs",
     endpoint="api.open-meteo.com/v1/forecast",
+    explicit_model=False,
+    description_template="Open-Meteo Best Match forecast of {variable}",
 )
 
 
 def _build_open_meteo(args, result, client, lon, lat, errors):
     product = args._open_meteo
-    archive = product is _ERA5
     prefix = "customer-" if args.api_key else ""
     endpoint = f"https://{prefix}{product.endpoint}"
     location_id = "open_meteo:location"
@@ -67,7 +72,7 @@ def _build_open_meteo(args, result, client, lon, lat, errors):
             "timeformat": "unixtime",
             "timezone": "GMT",
         }
-        if archive:
+        if product.explicit_model:
             query["models"] = args.model
         if args.api_key:
             query["apikey"] = args.api_key
@@ -109,11 +114,6 @@ def _build_open_meteo(args, result, client, lon, lat, errors):
     for name, readings in records.items():
         variable, source_unit, height = _VARIABLES[name]
         ordered = sorted(readings)
-        description = (
-            f"ERA5 {variable} sampled through Open-Meteo"
-            if archive
-            else f"Open-Meteo Best Match forecast of {variable}"
-        )
         _store(
             result,
             (location_id, name),
@@ -123,13 +123,13 @@ def _build_open_meteo(args, result, client, lon, lat, errors):
             {
                 "source": "open_meteo",
                 "data_kind": product.role,
-                "model": args.model if archive else None,
+                "model": args.model if product.explicit_model else None,
                 "model_requested": args.model,
                 "variable": variable,
                 "source_unit": source_unit,
                 "height_above_ground_m": height,
                 "temporal_semantics": "instantaneous",
-                "description": description,
+                "description": product.description_template.format(variable=variable),
                 "quality_available": False,
                 "endpoint": endpoint,
             },

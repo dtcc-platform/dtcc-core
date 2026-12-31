@@ -6,7 +6,7 @@ import io
 import numpy as np
 from pyproj import Geod
 
-from ._weather_history import (
+from ._weather_common import (
     _HOUR,
     NoMatchingStation,
     _guard,

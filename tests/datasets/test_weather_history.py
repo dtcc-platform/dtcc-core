@@ -15,9 +15,12 @@ from pydantic import ValidationError
 from pyproj import Geod, Transformer
 
 from dtcc_core import datasets
-from dtcc_core.datasets import _weather_history as common
+from dtcc_core.datasets import _weather_common as common
 from dtcc_core.datasets.dataset import DatasetUpstreamError
-from dtcc_core.datasets.weather_forecast import WeatherForecastLimitError
+from dtcc_core.datasets.weather_forecast import (
+    WeatherForecastLimitError,
+    _WeatherForecastQueryArgs,
+)
 from dtcc_core.datasets.weather_history import (
     NoMatchingStation,
     WeatherHistoryDatasetArgs,
@@ -300,6 +303,8 @@ def test_forecast_errors_use_forecast_identity_and_limits(forecast_server):
     responses, _ = forecast_server
     with pytest.raises(WeatherForecastLimitError, match="max_observations"):
         forecast(max_observations=1)
+    with pytest.raises(WeatherForecastLimitError, match="max_download_bytes"):
+        forecast(max_download_bytes=10)
     responses[FORECAST]["utc_offset_seconds"] = 3600
     empty = forecast(parameters="air_temperature")
     assert empty.role == "forecast" and len(empty) == 0
@@ -309,6 +314,38 @@ def test_forecast_errors_use_forecast_identity_and_limits(forecast_server):
     with pytest.raises(DatasetUpstreamError) as exc:
         forecast(strict_live=True)
     assert exc.value.dataset == "weather_forecast"
+    responses[FORECAST] = Response("unavailable", status=503)
+    with pytest.raises(WeatherForecastLimitError, match="max_requests"):
+        forecast(max_requests=1)
+    failed = forecast(parameters="air_temperature")
+    [http_error] = failed.attributes["upstream_errors"]
+    assert http_error["dataset"] == "weather_forecast"
+    assert http_error["failure_class"] == "http_5xx"
+    with pytest.raises(DatasetUpstreamError) as exc:
+        forecast(strict_live=True)
+    assert exc.value.dataset == "weather_forecast"
+    assert exc.value.failure_class == "http_5xx"
+
+
+def test_api_key_is_redacted_across_subclass_and_query_validators():
+    request = {
+        "source": "open_meteo",
+        "location": (18.05, 59.34),
+        "crs": "EPSG:4326",
+        "start": "2020-01-01",
+        "end": "2020-01-02",
+        "include_historical_locations": True,
+        "api_key": "test-secret",
+    }
+    with pytest.raises(ValidationError, match="applies only to SMHI") as exc:
+        datasets.weather_history(**request)
+    assert "test-secret" not in str(exc.value)
+    with pytest.raises(ValidationError, match="applies only to SMHI") as exc:
+        WeatherHistoryDatasetArgs.model_validate(request)
+    assert "test-secret" not in str(exc.value)
+    with pytest.raises(ValidationError) as exc:
+        _WeatherForecastQueryArgs(location="bad", api_key="test-secret")
+    assert "test-secret" not in str(exc.value)
 
 
 @pytest.mark.parametrize(

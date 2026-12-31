@@ -38,14 +38,27 @@ class WeatherForecastLimitError(_WeatherLimitError):
     """A weather forecast request exceeds an explicit resource budget."""
 
 
+_DATASETS = {
+    "weather_history": (
+        WeatherHistoryLimitError,
+        "Historical weather",
+        "weather history",
+    ),
+    "weather_forecast": (
+        WeatherForecastLimitError,
+        "Weather forecast",
+        "weather forecast",
+    ),
+}
+
+
 def _limit_error(dataset, message):
-    if dataset == "weather_forecast":
-        return WeatherForecastLimitError(f"Weather forecast {message}")
-    return WeatherHistoryLimitError(f"Historical weather {message}")
+    error_cls, label, _product = _DATASETS[dataset]
+    return error_cls(f"{label} {message}")
 
 
 def _invalid(target, message, dataset):
-    product = "weather history" if dataset == "weather_history" else "weather forecast"
+    _error_cls, _label, product = _DATASETS[dataset]
     return DatasetUpstreamError(
         dataset=dataset,
         operation="parse",

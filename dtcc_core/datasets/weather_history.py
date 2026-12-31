@@ -4,6 +4,7 @@ from typing import ClassVar, Literal
 
 from pydantic import Field, FiniteFloat, StrictBool, model_validator
 
+from ._weather_common import _DAY, NoMatchingStation, WeatherHistoryLimitError
 from ._weather_dataset import (
     _WeatherDataset,
     _WeatherQueryArgs,
@@ -12,8 +13,8 @@ from ._weather_dataset import (
 from ._weather_dataset import (
     _WeatherTimeSeries as _WeatherTimeSeries,
 )
-from ._weather_history import _DAY, NoMatchingStation, WeatherHistoryLimitError
-from ._weather_history_open_meteo import _ERA5
+from ._weather_history_smhi import _build_smhi
+from ._weather_open_meteo import _ERA5, _build_open_meteo
 from .providers import provider_entry
 
 
@@ -63,8 +64,12 @@ class WeatherHistoryDatasetArgs(_WeatherRequestArgs, _WeatherHistoryQueryArgs):
     def _check_window(self, start, end):
         if end - start > self.max_days * _DAY:
             raise ValueError("Historical weather exceeded max_days")
+
+    @model_validator(mode="after")
+    def _check_options(self):
         if self.source != "smhi" and self.include_historical_locations:
             raise ValueError("include_historical_locations applies only to SMHI")
+        return self
 
 
 class WeatherHistoryDataset(_WeatherDataset):
@@ -108,6 +113,11 @@ class WeatherHistoryDataset(_WeatherDataset):
         "Return one TimeSeries per parameter with output-CRS location metadata",
     ]
 
+    def _provider(self, args):
+        if args.source == "smhi":
+            return _build_smhi, "observed", "SMHI"
+        return _build_open_meteo, _ERA5.role, _ERA5.attribution
+
     def availability(
         self,
         *,
@@ -132,7 +142,7 @@ class WeatherHistoryDataset(_WeatherDataset):
         endpoint. No observations are downloaded or verified. Transport/parse
         failures mark results incomplete unless strict_live raises; limits raise.
         """
-        from ._weather_history_availability import _availability
+        from ._weather_availability import _availability
 
         if type(include_historical_locations) is not bool:
             raise ValueError("include_historical_locations must be a boolean")
