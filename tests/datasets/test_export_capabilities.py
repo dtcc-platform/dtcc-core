@@ -82,7 +82,7 @@ def _derived(package):
 
 
 def test_every_builtin_dataset_declares_each_product():
-    assert len(BUILTINS) == 33
+    assert len(BUILTINS) == 34
     for name, dataset in BUILTINS.items():
         product = dataset.describe()["args_schema"]["properties"].get("product")
         expected = product["enum"] if product else [None]
@@ -98,7 +98,7 @@ def test_every_builtin_dataset_declares_each_product():
             reasons = [REASON_LOCALITIES]
         elif (name, entry["product"]) in VOLUMES:
             reasons = [REASON_3D, REASON_VOLUME_GLB]
-        elif name == "weather_history":
+        elif name in ("weather_history", "weather_forecast"):
             reasons = [REASON_HISTORY]
         elif name == "statistical_localities":
             reasons = [REASON_LOCALITIES]

@@ -99,6 +99,10 @@ def test_demos_are_small_and_boring():
                 demo_name == "weather_history_comparison.py"
                 and line == "import matplotlib.pyplot as plt"
             )
+            and not (
+                demo_name == "dataset_weather_forecast.py"
+                and line == "from datetime import UTC, datetime, timedelta"
+            )
         ]
         assert extra_imports == [], f"{demo_name} has extra imports: {extra_imports}"
         assert len(lines) <= 40, f"{demo_name} should stay readable in under a minute"

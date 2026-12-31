@@ -28,8 +28,9 @@ geometric execution for the claims it demonstrates.
 
 ## Core specifics
 
-Use `import dtcc_core as dtcc`; workflow examples may also import Shapely's
-`box`. Spatial mesh and city examples show `.view()` as well as `.plot()`.
+Use `import dtcc_core as dtcc`. Workflow examples may also import Shapely's
+`box`. The forecast demo uses Python's `datetime` module to start its forecast
+at the next UTC hour. Spatial mesh and city examples show `.view()` as well as `.plot()`.
 Comparisons use separate explicit calls, each starting from the original input.
 The inventory and static checks live in `tests/demos/`; execution instructions
 are in [CONTRIBUTING.md](../CONTRIBUTING.md#demos).
