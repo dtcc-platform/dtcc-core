@@ -97,6 +97,139 @@ def building(footprint, roof, *, observations=True):
     return value
 
 
+def test_automatic_catalogue_rejected_by_terrain_tries_local_planes():
+    footprint = box(0, 0, 20, 7)
+    source = building(footprint, model("flat", [8.6], footprint), observations=False)
+    xy = np.random.default_rng(42).uniform([0, 0], [20, 7], size=(3600, 2))
+    z = 8.0 + 0.12 * abs(xy[:, 0] - 10.0)
+    source.add_geometry(PointCloud(points=np.c_[xy, z]), GeometryType.POINT_CLOUD)
+    audit = {}
+    builder.build_city_surface_mesh(
+        city_of([source], slope=13.7), lod="lod2", stage_audit=audit
+    )
+    row = audit["roof_catalogue"]["sources"][0]
+    assert row["outcome"] == "accepted_fit"
+    assert row["shape"] == "plane_regions"
+    assert row["diagnostics"]["previous_attempts"] == [
+        dict(
+            method="catalogue",
+            rejection_reasons=["roof meets or crosses the exterior terrain"],
+        )
+    ]
+
+
+def test_local_plane_grid_respects_cell_limit_on_narrow_footprint():
+    from dtcc_core.builder.roofs.segmented import MAX_GRID_CELLS, _grid
+
+    cells, _, _ = _grid(box(0, 0, 500_000, 1))
+    assert 0 < cells.sum() <= cells.size <= MAX_GRID_CELLS
+
+
+def test_local_plane_consolidation_keeps_a_measured_step():
+    from dtcc_core.builder.roofs.segmented import _merge_close_levels
+
+    labels = np.zeros((12, 12), dtype=int)
+    labels[:, 6:] = 1
+    labels[:3, 4:7] = 2
+    occupied = np.ones_like(labels, dtype=bool)
+    planes = np.array([[0, 0, 8.0], [0, 0, 8.9], [0, 0, 8.45]])
+    yy, xx = np.indices(labels.shape)
+    sites = np.column_stack((xx.ravel(), yy.ravel()))
+    heights = planes[labels.ravel(), 2]
+
+    merged = _merge_close_levels(planes, labels, sites, heights, occupied, 0.6)
+
+    assert len(merged) == 2
+    assert merged[labels[6, 3], 2] == pytest.approx(8.0)
+    assert merged[labels[6, 9], 2] == pytest.approx(8.9)
+
+
+def test_local_plane_consolidation_keeps_relief_on_a_gentle_slope():
+    from dtcc_core.builder.roofs.segmented import _merge_close_levels
+
+    labels = np.zeros((8, 24), dtype=int)
+    labels[4:, 8:16] = 1
+    occupied = np.ones_like(labels, dtype=bool)
+    planes = np.array([[0.036, 0, 8.0], [0, 0, 8.4]])
+    yy, xx = np.indices(labels.shape)
+    sites = np.column_stack((xx.ravel(), yy.ravel()))
+    assigned = planes[labels.ravel()]
+    heights = (sites * assigned[:, :2]).sum(axis=1) + assigned[:, 2]
+
+    merged = _merge_close_levels(planes, labels, sites, heights, occupied, 0.6)
+
+    np.testing.assert_array_equal(merged[labels[0, 0]], planes[0])
+
+
+def test_roof_detail_regularization_preserves_a_small_measured_tier():
+    from dtcc_core.builder.roofs.segmented import _regularize_details
+
+    labels = np.zeros((12, 22), dtype=int)
+    labels[3:6, 3:6] = 1
+    labels[3:6, 13:16] = 2
+    occupied = np.ones_like(labels, dtype=bool)
+    elevations = np.array([8.0, 8.3, 10.1])
+    heights = elevations[labels[occupied]]
+
+    _regularize_details(labels, occupied, heights, minimum_cells=4, feature_cells=14)
+
+    assert not np.any(labels == 1)
+    assert np.count_nonzero(labels == 2) == 9
+
+
+def test_local_plane_vectorization_simplifies_staircases_at_shared_junctions():
+    import rasterio.features
+    import shapely
+    from affine import Affine
+    from shapely.geometry import shape
+
+    from dtcc_core.builder.roofs.segmented import _vector_domains
+
+    if shapely.geos_version < (3, 12, 0) or not hasattr(shapely, "coverage_simplify"):
+        pytest.skip("GEOS coverage simplification is unavailable")
+
+    rows, columns = np.indices((16, 20))
+    labels = np.where(columns <= 3 + rows // 2, 0, np.where(rows < 7, 1, 2))
+    labels = labels.astype(np.int16)
+    raw = [shape(geometry) for geometry, _ in rasterio.features.shapes(labels)]
+
+    domains = dict(
+        (owner, polygon)
+        for polygon, owner in _vector_domains(
+            labels, Affine.identity(), refine_outlines=True
+        )
+    )
+
+    coverage = list(domains.values())
+    assert not shapely.coverage_is_valid(raw)
+    assert all(isinstance(owner, int) for owner in domains)
+    assert shapely.coverage_is_valid(coverage)
+    assert shapely.coverage_union_all(coverage).equals(box(0, 0, 20, 16))
+    assert sum(shapely.get_num_coordinates(coverage)) < sum(
+        shapely.get_num_coordinates(raw)
+    )
+    edges = np.diff(np.asarray(domains[0].exterior.coords), axis=0)
+    assert np.count_nonzero(np.all(np.abs(edges) > 0, axis=1)) == 2
+    for owner, xy in enumerate([(2.5, 6.5), (17.5, 2.5), (17.5, 12.5)]):
+        assert domains[owner].contains(shapely.Point(*xy))
+
+
+def test_local_plane_vectorization_supports_older_geos(monkeypatch):
+    import shapely
+    from affine import Affine
+
+    from dtcc_core.builder.roofs.segmented import _vector_domains
+
+    def unsupported(*args, **kwargs):
+        raise shapely.errors.UnsupportedGEOSVersionError("Requires GEOS 3.12")
+
+    monkeypatch.setattr(shapely, "geos_version", (3, 11, 0))
+    monkeypatch.setattr(shapely, "coverage_is_valid", unsupported, raising=False)
+    monkeypatch.setattr(shapely, "coverage_simplify", unsupported, raising=False)
+    domains = _vector_domains(np.array([[0, 1]], dtype=np.int16), Affine.identity())
+    assert sorted(owner for _, owner in domains) == [0, 1]
+
+
 def assemble(
     patches, backend="dtcc_mesher", *, separate=False, slope=0.0, min_wall_strip=0.5
 ):
@@ -146,7 +279,15 @@ def assemble(
 
 
 def test_registry_and_invalid_options():
-    assert supported_shapes() == ("flat", "shed", "gable", "hip")
+    assert supported_shapes() == (
+        "flat",
+        "shed",
+        "gable",
+        "hip",
+        "asymmetric_gable",
+        "gambrel",
+        "mansard",
+    )
     for options in [
         dict(shapes=("pyramid",)),
         dict(shapes=()),

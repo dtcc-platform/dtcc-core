@@ -23,8 +23,8 @@ class CitySurfaceMeshArgs(DatasetBaseArgs):
     lod: Literal["lod1", "lod2"] = Field(
         "lod1", description="Requested output level of detail"
     )
-    lod2_method: Literal["catalogue", "ransac"] = Field(
-        "catalogue", description="Roof reconstruction algorithm for LOD2 output"
+    lod2_method: Literal["auto", "catalogue", "ransac"] = Field(
+        "auto", description="Roof reconstruction algorithm for LOD2 output"
     )
     max_mesh_size: float = Field(10.0, description="Maximum triangle size in meters")
     min_mesh_angle: float = Field(25.0, description="Minimum triangle angle in degrees")
@@ -94,7 +94,7 @@ class CitySurfaceMeshArgs(DatasetBaseArgs):
 
     @model_validator(mode="after")
     def validate_output_lod(self):
-        if self.lod == "lod1" and self.lod2_method != "catalogue":
+        if self.lod == "lod1" and self.lod2_method == "ransac":
             raise ValueError("lod2_method='ransac' requires lod='lod2'")
         return self
 

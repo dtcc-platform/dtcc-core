@@ -274,6 +274,7 @@ def test_roof_below_base_selects_declared_model_before_assembly(monkeypatch):
     monkeypatch.setattr(orchestration, "_prepare_roof_blocks", lowered_roof)
     parts = sample().build_surface_mesh(
         lod="lod2",
+        lod2_method="catalogue",
         isolated=True,
         merge_meshes=False,
         mesher="dtcc_mesher",

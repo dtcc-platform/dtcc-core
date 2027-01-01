@@ -8,7 +8,6 @@ import numpy as np
 from ...common import info
 from ...common.progress import progress_range, report_progress
 from ...model import Mesh
-from ..roofs import RoofFitOptions
 from .catalogue_surface import (
     _mesh_roof_blocks,
     _prepare_roof_blocks,
@@ -36,7 +35,7 @@ def build_isolated_roofs(
     stage_audit,
     roof_options,
     compact_surface=None,
-    lod2_method="catalogue",
+    lod2_method="auto",
 ):
     """Fit once, mesh each cleaned output independently, and retain separate indices.
 
@@ -87,7 +86,7 @@ def build_isolated_roofs(
                 city,
                 bounds=pipeline._raster_bounds_tuple(raster),
                 lod=lod,
-                options=RoofFitOptions() if roof_options is None else roof_options,
+                options=roof_options,
                 catalogue=catalogue,
                 min_building_detail=min_building_detail,
                 min_building_area=min_building_area,

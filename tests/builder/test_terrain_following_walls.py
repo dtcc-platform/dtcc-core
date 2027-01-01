@@ -184,8 +184,9 @@ def test_lod2_uses_flat_fallback_if_fitted_roof_crosses_grade():
     mesh = mesh_city(city, dict(lod="lod2"), stage_audit=audit)
     [source] = audit["roof_catalogue"]["sources"]
     assert source["final_outcome"] == "lod1_fallback"
-    [failure] = source["admission"]["rejections"]
+    failure, local_plane_failure = source["admission"]["rejections"]
     assert failure["clearance_m"] == pytest.approx(-3)
+    assert local_plane_failure["stage"] == "plane_regions"
     assert max(mesh.vertices[:, 2]) == pytest.approx(25)
     check_shell(mesh)
 
@@ -206,9 +207,10 @@ def test_lod2_interior_roof_uses_declared_fallback_above_block_minimum():
     catalogue = audit["roof_catalogue"]
     centre = next(row for row in catalogue["sources"] if row["source_key"] == "centre")
     assert centre["final_outcome"] == "lod1_fallback"
-    [failure] = centre["admission"]["rejections"]
+    failure, local_plane_failure = centre["admission"]["rejections"]
     assert failure["reference"] == "block_minimum_dem"
     assert failure["clearance_m"] == pytest.approx(-8)
+    assert local_plane_failure["stage"] == "plane_regions"
     [patch] = [p for p in catalogue["patch_markers"] if p["source_key"] == "centre"]
     roof_faces = mesh.faces[mesh.markers == patch["roof_marker"]]
     assert len(roof_faces)

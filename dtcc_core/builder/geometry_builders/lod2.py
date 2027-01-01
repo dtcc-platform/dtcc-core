@@ -2768,17 +2768,14 @@ def build_lod2_buildings(
     rebuild: bool = True,
     build_lod1_fallback: bool = True,
     log_rejections: bool = False,
-    lod2_method: str = "catalogue",
+    lod2_method: str = "auto",
 ) -> list[Building]:
     """Build LOD2 geometry with reconstructed roofs for buildings.
 
-    For each building, catalogue roofs (or RANSAC planes) are fitted to the roof points
-    stored on ``building.point_cloud`` (see ``extract_roof_points``) and
-    combined with the LOD0 footprint into a closed shell with sloped or
-    stepped roofs. A building gets no LOD2 geometry when its footprint is
-    missing, invalid or has holes, when it has insufficient roof points, or
-    when its roof shape cannot be reconstructed. Such buildings can fall back
-    to an LOD1 block instead.
+    Fits catalogue roofs or locally supported planes to ``building.point_cloud``
+    (see ``extract_roof_points``) and combines the roof with the LOD0 footprint
+    to form a closed shell. Missing or invalid footprints, insufficient roof
+    points and rejected roof fits can fall back to an LOD1 block.
 
     Parameters
     ----------
@@ -2799,16 +2796,17 @@ def build_lod2_buildings(
     log_rejections : bool, optional
         Log how many buildings got LOD2 geometry and why the others were
         rejected. Default is False.
-    lod2_method : {"catalogue", "ransac"}, optional
-        Roof reconstruction method. Catalogue is the default.
+    lod2_method : {"auto", "catalogue", "ransac"}, optional
+        Automatic reconstruction tries the expanded catalogue, then local plane
+        regions. The explicit methods select one reconstructor.
 
     Returns
     -------
     list[Building]
         The same buildings, with LOD2 or fallback LOD1 geometry added.
     """
-    if lod2_method not in ("catalogue", "ransac"):
-        raise ValueError("lod2_method must be 'catalogue' or 'ransac'")
+    if lod2_method not in ("auto", "catalogue", "ransac"):
+        raise ValueError("lod2_method must be 'auto', 'catalogue' or 'ransac'")
     info(f"Building LOD2 city model ({lod2_method} roof reconstruction).")
     rejections = Counter()
     plane_counts = Counter()
@@ -2830,7 +2828,13 @@ def build_lod2_buildings(
             building.remove_geometry(GeometryType.LOD2)
         building.attributes.pop("roof_reconstruction", None)
         candidate = None
-        if lod2_method == "catalogue":
+        if lod2_method == "auto":
+            from .automatic_roof import automatic_shell
+
+            candidate = automatic_shell(
+                building, default_ground_height, always_use_default_ground
+            )
+        elif lod2_method == "catalogue":
             from .catalogue import catalogue_shell
 
             candidate = catalogue_shell(

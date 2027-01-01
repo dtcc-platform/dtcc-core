@@ -1,8 +1,8 @@
 # LOD2 geometry and meshing contracts
 
-Catalogue roofs are the default reconstruction method when LOD2 is requested;
-RANSAC uses the same geometry and meshing path. The public output LOD remains
-LOD1 by default. Both joint and isolated surface layouts use shared planar faces.
+When LOD2 is requested, the automatic method tries the expanded catalogue,
+then RANSAC planes with local roof regions, then LOD1. The public output LOD
+defaults to LOD1. Both joint and isolated surface layouts use shared planar faces.
 Joint surfaces have intentional open terrain perimeter edges. Isolated skins have
 intentional open bottoms and are excluded from volume generation. Joint surfaces
 must pass closed PLC validation before TetGen generates a volume.
