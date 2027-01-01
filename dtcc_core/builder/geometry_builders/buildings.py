@@ -19,13 +19,17 @@ from ...model import (
 )
 from .. import _dtcc_builder
 from ..cleaning.blocks import (
+    ground_level,
+    has_unknown_ground,
     invalidate_lod1,
     is_block,
     part_roof,
     record_lod1,
+    remove_built_lod1,
     set_block_roof,
     set_part_roof,
     source_footprint,
+    source_ids,
     update_walls,
 )
 from ..logging import error, info, warning
@@ -210,9 +214,21 @@ def _footprint_vertices(footprint):
     return footprint.vertices
 
 
+def warn_unknown_ground(buildings, missing: str) -> None:
+    """Log how many buildings have an unknown ground height, which ones, and
+    what they therefore do not get. A merged building or a part is named by the
+    input buildings behind it."""
+    if buildings:
+        ids = list(dict.fromkeys(i for b in buildings for i in source_ids(b)))
+        warning(
+            f"{len(ids)} building(s) have an unknown ground height "
+            f"and get {missing}: " + ", ".join(ids)
+        )
+
+
 def extrude_building(
-    building: Building, default_ground_height=0, always_use_default=False
-) -> MultiSurface:
+    building: Building, default_ground_height=None, always_use_default=False
+) -> MultiSurface | None:
     """
     Extrudes the LOD0 representation of a building from its height to the ground level.
 
@@ -221,20 +237,20 @@ def extrude_building(
     `building` : model.Building
         The building to extrude.
     `default_ground_height` : float, optional
-        If building does not have a ground_height property, the default ground
-        level to use, by default 0.
+        Ground level to use if the building has no known ground_height. By
+        default a building without the attribute stands at 0, and one whose
+        ground_height is None (unknown) is not extruded.
     `always_use_default` : bool, optional
         Whether to always use the default ground height or use ground_height attribute, by default False.
 
     Returns
     -------
-    `MultiSurface`
-        The extruded building.
+    `MultiSurface` or None
+        The extruded building, or None if its ground height is unknown.
     """
-    if always_use_default:
-        ground_height = default_ground_height
-    else:
-        ground_height = building.attributes.get("ground_height", default_ground_height)
+    ground_height = ground_level(building, default_ground_height, always_use_default)
+    if ground_height is None:
+        return None
 
     geometry = building.lod0
     if geometry is None:
@@ -257,7 +273,7 @@ def set_building_heights_from_attribute(
     buildings: list[Building],
     terrain: Raster,
     height_attribute: str = "measured_height",
-    default_ground_height: float = 0,
+    default_ground_height: float | None = None,
     always_use_default_ground: bool = False,
     min_building_height: float = 2.5,
     default_building_height: float = 10.0,
@@ -271,6 +287,11 @@ def set_building_heights_from_attribute(
     roofs change which part wins an overlap, the walls of the block are
     recomputed (:func:`.cleaning.blocks.update_walls`).
 
+    Where the terrain has no value and no default is given, the ground is
+    unknown: the building's ``ground_height`` is set to None, its footprint is
+    left as it is and it gets no estimated_height. A warning lists these
+    buildings.
+
     Parameters
     ----------
     buildings : List[Building]
@@ -280,10 +301,11 @@ def set_building_heights_from_attribute(
     height_attribute : str, default "measured_height"
         Source height attribute in metres. The modelling result is stored as
         estimated_height; the source measurement is preserved.
-    default_ground_height : float, default 0
-        Default ground height if not available from terrain.
+    default_ground_height : float, optional
+        Ground height where the terrain has no value. By default none is
+        assumed.
     always_use_default_ground : bool, default False
-        Whether to always use the default ground height.
+        Whether to always use the default ground height, or 0 without one.
     min_building_height : float, default 2.5
         Minimum height in meters for buildings.
     default_building_height : float, default 10.0
@@ -291,6 +313,7 @@ def set_building_heights_from_attribute(
     ground_height_strategy : str, default "centroid"
         Strategy to determine ground height from terrain ("centroid", "vertex").
     """
+    unknown_ground = []
     for building in buildings:
         if is_block(building):
             # A cleaned block: each part on the footprint of its source.
@@ -308,6 +331,8 @@ def set_building_heights_from_attribute(
                 )
                 if roof is not None:
                     set_part_roof(part, roof)
+                elif has_unknown_ground(part):
+                    unknown_ground.append(part)
             set_block_roof(building)
             update_walls(building)
             continue
@@ -329,7 +354,18 @@ def set_building_heights_from_attribute(
         if roof is not None:
             footprint.set_z(roof)
             invalidate_lod1(building)
+        elif has_unknown_ground(building):
+            unknown_ground.append(building)
+    warn_unknown_ground(unknown_ground, "no estimated height")
     return buildings
+
+
+def _set_unknown_ground(building, keep_height=False):
+    """Record that the ground of a building or part was not found."""
+    building.attributes["ground_height"] = None
+    if not keep_height:
+        building.estimated_height = None
+    invalidate_lod1(building)
 
 
 def _height_from_attribute(
@@ -346,21 +382,21 @@ def _height_from_attribute(
 ):
     """Set the ground and height of a building or part from an attribute,
     with the ground from the terrain at its footprint vertices. Returns the
-    roof level, or None for an invalid footprint."""
+    roof level, or None for an invalid footprint or an unknown ground."""
     if len(vertices) < 3:
         warning(
             f"Building {building.id} has an invalid footprint with only {len(vertices)} vertices."
         )
         return None
     if always_use_default_ground:
-        ground_height = default_ground_height
+        ground_height = default_ground_height or 0
     else:
         ground_height_strategy = ground_height_strategy.lower()
         if ground_height_strategy == "centroid":
             centroid = vertices.mean(axis=0)
             if np.isnan(centroid[0]) or np.isnan(centroid[1]):
                 warning(f"Building {building.id} has an invalid centroid.")
-                ground_height = default_ground_height
+                ground_height = np.nan
             else:
                 ground_height = terrain.get_value(centroid[0], centroid[1])
         elif ground_height_strategy == "vertex":
@@ -369,18 +405,20 @@ def _height_from_attribute(
                 z = terrain.get_value(vertex[0], vertex[1])
                 if not np.isnan(z):
                     z_values.append(z)
-            if len(z_values) == 0:
-                warning(
-                    f"Building {building.id} has no valid terrain values at its vertices."
-                )
-                ground_height = default_ground_height
-            else:
-                ground_height = min(z_values)
+            ground_height = min(z_values) if z_values else np.nan
         else:
             warning(
-                f"Unknown ground height strategy '{ground_height_strategy}'. Using default ground height."
+                f"Unknown ground height strategy '{ground_height_strategy}'. Using default ground height, if given."
             )
+            ground_height = np.nan
+        if not np.isfinite(ground_height):
             ground_height = default_ground_height
+    if ground_height is None:
+        # An estimate that is itself the source stays, as it is an input.
+        _set_unknown_ground(
+            building, keep_height=height_attribute == "estimated_height"
+        )
+        return None
     building.attributes["ground_height"] = ground_height
 
     height = building.attributes.get(height_attribute)
@@ -401,6 +439,7 @@ def compute_building_heights(
     min_building_height=2.5,
     roof_percentile=0.9,
     overwrite=False,
+    default_ground_height: float | None = None,
 ) -> list[Building]:
     """
     Compute building heights from roof points and terrain elevation.
@@ -415,6 +454,12 @@ def compute_building_heights(
     roofs change which part wins an overlap, the walls of the block are
     recomputed (:func:`.cleaning.blocks.update_walls`).
 
+    Where the terrain has no value and no default is given, the ground is
+    unknown: the building's ``ground_height`` is set to None, its footprint is
+    left as it is and it gets no estimated_height; one that it has is kept only
+    with a roof that ``overwrite=False`` keeps. A warning lists these
+    buildings.
+
     Parameters
     ----------
     buildings : List[Building]
@@ -427,6 +472,9 @@ def compute_building_heights(
         Percentile of roof points to use for determining roof elevation.
     overwrite : bool, default False
         Whether to overwrite existing height values.
+    default_ground_height : float, optional
+        Ground height where the terrain has no value. By default none is
+        assumed.
 
     Returns
     -------
@@ -434,6 +482,7 @@ def compute_building_heights(
         List of buildings with computed heights.
     """
     total_buildings = len(buildings)
+    unknown_ground = []
     info("Computing building heights...")
     report_progress(
         percent=0, message=f"Computing heights for {total_buildings} buildings..."
@@ -451,9 +500,12 @@ def compute_building_heights(
                     min_building_height,
                     roof_percentile,
                     overwrite,
+                    default_ground_height,
                 )
                 if roof is not None:
                     set_part_roof(part, roof)
+                elif has_unknown_ground(part):
+                    unknown_ground.append(part)
             set_block_roof(building)
             update_walls(building)
         else:
@@ -473,26 +525,38 @@ def compute_building_heights(
                 min_building_height,
                 roof_percentile,
                 overwrite,
+                default_ground_height,
             )
             if roof is not None:
                 footprint.set_z(roof)
                 invalidate_lod1(building)
+            elif has_unknown_ground(building):
+                unknown_ground.append(building)
         if (i + 1) % 20 == 0 or i + 1 == total_buildings:
             report_progress(
                 current=i + 1,
                 total=total_buildings,
                 message=f"Computing heights ({i + 1}/{total_buildings})...",
             )
+    warn_unknown_ground(unknown_ground, "no new height")
     return buildings
 
 
 def _compute_height(
-    building, vertices, roof_z, terrain, min_building_height, roof_percentile, overwrite
+    building,
+    vertices,
+    roof_z,
+    terrain,
+    min_building_height,
+    roof_percentile,
+    overwrite,
+    default_ground_height,
 ):
     """Ground and height of one building or part from its roof points.
 
-    The ground is the terrain at the mean of the footprint vertices. Returns
-    the new roof level, or None if the roof is kept.
+    The ground is the terrain at the mean of the footprint vertices, else the
+    default. Returns the new roof level, or None if the roof is kept or the
+    ground is unknown.
     """
     if len(vertices) < 3:
         warning(
@@ -503,9 +567,15 @@ def _compute_height(
     if np.isnan(centroid[0]) or np.isnan(centroid[1]):
         warning(f"Building {building.id} has an invalid centroid.")
         return None
+    keep_roof = not (overwrite or roof_z == 0)
     ground_height = terrain.get_value(centroid[0], centroid[1])
+    if not np.isfinite(ground_height):
+        ground_height = default_ground_height
+    if ground_height is None:
+        _set_unknown_ground(building, keep_height=keep_roof)
+        return None
     building.attributes["ground_height"] = ground_height
-    if not (overwrite or roof_z == 0):
+    if keep_roof:
         return None
     roof_points = building.point_cloud
     if roof_points is None or len(roof_points) == 0:
@@ -521,7 +591,7 @@ def _compute_height(
 
 def build_lod1_buildings(
     buildings: [Building],
-    default_ground_height=0,
+    default_ground_height=None,
     always_use_default_ground=False,
     rebuild=True,
 ) -> list[Building]:
@@ -541,14 +611,19 @@ def build_lod1_buildings(
     ``building.flatten_geometry(GeometryType.LOD1)`` gives all prisms of a
     block; :func:`dtcc_core.builder.build_building_shell` gives one closed
     shell with step walls.
+    A building or part whose ground height is unknown gets no LOD1 geometry,
+    and a warning lists it. LOD1 geometry that this function did not make is
+    kept there.
 
     Parameters
     ----------
     `buildings` : [model.Building]
         The buildings to build the LOD1 representation of.
     `default_ground_height` : float, optional
-        If building does not have a ground_height property, the default ground
-        level to use, by default 0.
+        Ground level to use if a building has no known ground_height. By
+        default a building without the attribute stands at 0, and one whose
+        ground_height is None, as set where the terrain has no value, is
+        skipped.
     `always_use_default_ground` : bool, optional
         Whether to always use the default ground height or use groun_height attribute, by default False.
     `rebuild` : bool, optional
@@ -566,6 +641,7 @@ def build_lod1_buildings(
     report_progress(
         percent=0, message=f"Building LOD1 for {total_buildings} buildings..."
     )
+    unknown_ground = []
 
     for i, building in enumerate(buildings):
         parts = []
@@ -593,6 +669,13 @@ def build_lod1_buildings(
             if target.lod0 is None:
                 warning(f"Building {target.id} has no LOD0 geometry.")
                 continue
+            if (
+                ground_level(target, default_ground_height, always_use_default_ground)
+                is None
+            ):
+                remove_built_lod1(target)
+                unknown_ground.append(target)
+                continue
             geometry = extrude_building(
                 target, default_ground_height, always_use_default_ground
             )
@@ -617,6 +700,7 @@ def build_lod1_buildings(
                 message=f"Building LOD1 ({i + 1}/{total_buildings})...",
             )
 
+    warn_unknown_ground(unknown_ground, "no new LOD1 geometry")
     return buildings
 
 
@@ -731,6 +815,7 @@ def building_heights_from_pointcloud(
     roof_outlier_margin=1.5,
     overwrite=False,
     keep_roof_points=False,
+    default_ground_height: float | None = None,
 ) -> list[Building]:
     """
     Compute building heights from point cloud data.
@@ -757,6 +842,10 @@ def building_heights_from_pointcloud(
         Whether to overwrite existing height values.
     keep_roof_points : bool, default False
         Whether to keep extracted roof points as building geometry.
+    default_ground_height : float, optional
+        Ground height where the terrain has no value. By default none is
+        assumed and these buildings get no height
+        (:func:`compute_building_heights`).
 
     Returns
     -------
@@ -777,7 +866,12 @@ def building_heights_from_pointcloud(
         roof_outlier_neighbors,
         roof_outlier_margin,
     )
-    buildings = compute_building_heights(buildings, terrain_raster, overwrite=overwrite)
+    buildings = compute_building_heights(
+        buildings,
+        terrain_raster,
+        overwrite=overwrite,
+        default_ground_height=default_ground_height,
+    )
     if not keep_roof_points:
         for building in buildings:
             building.remove_geometry(GeometryType.POINT_CLOUD)

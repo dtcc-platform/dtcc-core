@@ -69,8 +69,9 @@ assert building.lod1.bounds.zmax == 22
 ```
 
 Alternatively, pass a terrain Raster and allow the height builder to sample
-ground. That builder stores its modelling result in `estimated_height` while
-preserving the source measurement.
+ground. Where the terrain has no value, the building gets no height or LOD1
+unless `default_ground_height` is given. That builder stores its modelling
+result in `estimated_height` while preserving the source measurement.
 
 Native `.dtcc` save/load preserves coordinates and extrusion ownership. Both
 CityJSON import modes retain all supported building LoDs and nested part IDs/attributes.

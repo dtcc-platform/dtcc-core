@@ -7,7 +7,6 @@ import numpy as np
 from affine import Affine
 
 from ..geometry.bounds import Bounds
-from ..logging import error
 from ..model import Model
 
 # FIXME: Make Raster fit the UML diagram
@@ -223,7 +222,9 @@ class Raster(Model):
 
     def get_value(self, x: float, y: float):
         """
-        Get the value at the given coordinate.
+        Get the value of the cell at the given coordinate.
+
+        Points on the edge of the raster belong to its outermost cells.
 
         Parameters
         ----------
@@ -235,21 +236,32 @@ class Raster(Model):
         Returns
         -------
         data
-            The value at the given coordinate.
+            The value of the cell, or one value per channel for a multi-band
+            raster. NaN outside the raster and where the cell has no data.
 
         """
+        if self.data.ndim < 2:
+            return np.nan
         col, row = ~self.georef * (x, y)
-        try:
-            data = self.data[int(row), int(col)]
-        except IndexError:
-            error_str = f"IndexError in get_value at ({x}, {y})"
-            error_str += f"\ncol: {col}, row: {row}"
-            error_str += f"\ngeoref: {self.georef}"
-            error_str += f"\nshape: {self.data.shape}"
-            error(error_str)
-            raise
-            # data = self.nodata
-        return data
+        # In cells: keeps points on the edge inside despite rounding in the
+        # inverse georeference.
+        tolerance = 1e-6
+        if not (
+            -tolerance <= col <= self.width + tolerance
+            and -tolerance <= row <= self.height + tolerance
+            and self.data.size
+        ):
+            channels = self.data.shape[2:]
+            return np.full(channels, np.nan) if channels else np.nan
+        col = min(max(int(col), 0), self.width - 1)
+        row = min(max(int(row), 0), self.height - 1)
+        value = self.data[row, col]
+        if self.nodata is None:
+            return value
+        missing = value == float(self.nodata)
+        if not np.any(missing):
+            return value
+        return np.where(missing, np.nan, value) if value.ndim else np.nan
 
     def copy(self, no_data=False):
         """

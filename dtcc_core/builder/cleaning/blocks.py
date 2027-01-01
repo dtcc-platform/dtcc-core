@@ -156,6 +156,75 @@ def part_roof(part) -> float:
     return max(levels) if levels else 0.0
 
 
+def has_unknown_ground(obj) -> bool:
+    """Whether an object's ground was looked up and not found: its
+    ``ground_height`` is None or not a finite number. An object without the
+    attribute has no ground set, which is not the same."""
+    return "ground_height" in obj.attributes and not _is_number(
+        obj.attributes["ground_height"]
+    )
+
+
+def ground_level(
+    obj, default: float | None = None, always_use_default: bool = False
+) -> float | None:
+    """The ground level to build an object from, or None if it is unknown.
+
+    This is its ``ground_height``, else the default. Without a default, an
+    object whose ground is unknown (:func:`has_unknown_ground`) has none, and
+    one without the attribute stands at 0, as does any with
+    ``always_use_default``.
+    """
+    if not always_use_default:
+        if _is_number(obj.attributes.get("ground_height")):
+            return float(obj.attributes["ground_height"])
+        if default is None and has_unknown_ground(obj):
+            return None
+    return 0.0 if default is None else float(default)
+
+
+def lowest_ground(parts) -> dict[str, float | None]:
+    """The ``ground_height`` attribute of a block with the given parts: the
+    lowest known ground, None if it is unknown for every part that has the
+    attribute, and no attribute if no part has it."""
+    grounds = [
+        float(part.attributes["ground_height"])
+        for part in parts
+        if _is_number(part.attributes.get("ground_height"))
+    ]
+    if grounds:
+        return {"ground_height": min(grounds)}
+    if any(has_unknown_ground(part) for part in parts):
+        return {"ground_height": None}
+    return {}
+
+
+def roof_indices(indices, objects, others=()) -> list[int]:
+    """The indices of the objects that set the roof and height of their block:
+    those whose ground is not unknown, as the others have no roof level. If
+    there are none, those among ``others``, else all indices."""
+    indices = list(indices)
+    for candidates in (indices, others):
+        known = [i for i in candidates if not has_unknown_ground(objects[i])]
+        if known:
+            return known
+    return indices
+
+
+def block_estimate(parts, height: float | None) -> float | None:
+    """The estimated height of a block with the given parts and modelling
+    height: that height, or if the ground of the block is unknown, only an
+    estimate that its parts have."""
+    if lowest_ground(parts).get("ground_height", 0) is not None:
+        return height
+    estimates = [
+        float(part.estimated_height)
+        for part in parts
+        if part.estimated_height is not None
+    ]
+    return max(estimates) if estimates else None
+
+
 def set_source_footprint(part, polygon: Polygon | MultiPolygon, roof_z: float) -> None:
     """Store the footprint of a part's source at its roof level."""
     polygons = [polygon] if isinstance(polygon, Polygon) else list(polygon.geoms)
@@ -229,6 +298,13 @@ def invalidate_lod1(building) -> None:
     elif record.get("inputs") != _lod1_inputs(building):
         building.remove_geometry(GeometryType.LOD1)
         building.attributes.pop("lod1_extrusion", None)
+
+
+def remove_built_lod1(building) -> None:
+    """Remove a builder extrusion, preserving caller-provided geometry."""
+    invalidate_lod1(building)
+    if building.attributes.pop("lod1_extrusion", None) is not None:
+        building.remove_geometry(GeometryType.LOD1)
 
 
 def modelling_height(obj) -> float | None:
@@ -655,9 +731,8 @@ def block_roof(building: Building) -> tuple[float, float | None]:
     mean of its parts' sources, or the highest when their roofs or heights
     span more than 2 m (:func:`fallback_roof`)."""
     parts = building.building_parts
-    keys = [
-        part_key(parts[i], polygon) for i, polygon in part_sources(building).items()
-    ]
+    sources = part_sources(building)
+    keys = [part_key(parts[i], sources[i]) for i in roof_indices(sources, parts)]
     return fallback_roof(
         list(range(len(keys))),
         [area for area, _, _ in keys],
@@ -671,18 +746,14 @@ def set_block_roof(building: Building) -> None:
 
     With walls, the roof is the highest roof of its parts and the height the
     largest height, which may belong to different parts; without, those of
-    :func:`block_roof`. The ground is the lowest of its parts.
+    :func:`block_roof`. The ground is the lowest of its parts. Parts whose
+    ground is unknown do not count; if it is unknown for all, so is that of
+    the block, which then has only an estimated height that its parts kept.
     """
     parts = building.building_parts
-    grounds = [
-        float(part.attributes["ground_height"])
-        for part in parts
-        if _is_number(part.attributes.get("ground_height"))
-    ]
-    if grounds:
-        building.attributes["ground_height"] = min(grounds)
+    building.attributes.update(lowest_ground(parts))
     if any(part.get_geometry(GeometryType.LOD0) is not None for part in parts):
-        labelled = [parts[i] for i in part_sources(building)]
+        labelled = [parts[i] for i in roof_indices(part_sources(building), parts)]
         roof_z = max(part_roof(part) for part in labelled)
         heights = [
             h for h in (modelling_height(part) for part in labelled) if h is not None
@@ -693,7 +764,8 @@ def set_block_roof(building: Building) -> None:
     footprint = building.get_geometry(GeometryType.LOD0)
     if footprint is not None:
         footprint.set_z(roof_z)
-    if height is not None:
+    height = block_estimate(parts, height)
+    if height is not None or has_unknown_ground(building):
         building.estimated_height = height
     invalidate_lod1(building)
 

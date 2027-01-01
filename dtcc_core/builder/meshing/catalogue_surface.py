@@ -150,6 +150,7 @@ def _prepare_roof_blocks(
     isolated=False,
 ):
     """Clean once and fit original source observations for either surface layout."""
+    from ..geometry_builders import meshes as pipeline
 
     domain = box(*bounds)
     clock = time.perf_counter()
@@ -168,6 +169,7 @@ def _prepare_roof_blocks(
             )
         else:
             cleaned = regions_from_cleaned_city(city, record)
+        cleaned = pipeline._regions_with_ground(cleaned, city.buildings)
     catalogue["reused_cleaning"] = record is not None
     catalogue["stage_seconds"] = dict(cleaned_subdivision=time.perf_counter() - clock)
     selected_by_output = {}

@@ -21,7 +21,7 @@ extent = building.lod2.bounds.depth  # explicit extent, when lod2 is present
 | height / measured_height | Two Python access names for one attribute-map entry, measured_height. Optional nonnegative scalar in metres; missing returns None and zero stays zero. |
 | estimated_height | Optional nonnegative scalar in metres used for modelling; may be calculated, defaulted, clamped or aggregated. It does not imply an observed measurement or a particular estimator. |
 | selected geometry bounds.depth | Local-coordinate zmax − zmin, in that geometry's coordinate units. A flat footprint has extent zero even if its elevation is nonzero. It is not a measured height or an automatic transformed/global extent. |
-| ground_height | Existing builder metadata for ground elevation in the working coordinate frame, distinct from a height difference. Its vertical-reference schema remains future work. |
+| ground_height | Existing builder metadata for ground elevation in the working coordinate frame, distinct from a height difference. None means that the ground was looked up and not found; a missing entry means that none was set. Its vertical-reference schema remains future work. |
 
 Accessors read/write the attribute map directly, with no geometry scan, value copy
 or schema evaluation. Assigning None through a property removes its entry. Default
@@ -39,6 +39,14 @@ the existing set_building_heights_from_attribute implementation. When attribute
 input is missing, the City convenience uses min_building_height; the lower-level
 function retains its explicit default_building_height parameter (10 m by default).
 Neither substitutes ground elevation for a missing height difference.
+
+Where the terrain has no value (outside the raster or on a nodata cell), the
+height builders use default_ground_height if the caller gives one, including 0.
+Otherwise they set ground_height to None, leave the footprint as it is and set no
+estimated_height. Such a building gets no LOD1 or LOD2 geometry. Surface and
+volume meshes leave it out; a flat mesh keeps its footprint. A warning gives the number
+of buildings and their IDs. A building without a ground_height
+entry is built from default_ground_height, or 0 without one.
 
 Point-cloud estimation writes estimated_height, including the minimum-height
 fallback when roof points are missing. It preserves measured_height. Existing

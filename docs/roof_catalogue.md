@@ -162,7 +162,8 @@ roof subdivision. Labels, source footprints, cell precedence and discarded
 partitions are respected. A merged parent's pooled point cloud is never fitted
 to each part: observations must belong to the corresponding original building
 or BuildingPart. Missing observations, source correspondence or ground height
-produce explicit LOD1 fallback diagnostics. Original footprints preserved on
+produce explicit LOD1 fallback diagnostics. A building whose ground was looked up
+and not found (`ground_height` is None) is left out of the mesh, with a warning. Original footprints preserved on
 parts are preferred for orientation and fitting. A previously cleaned source
 without a preserved original footprint uses LOD1 fallback and records the
 missing orientation evidence; the cleaner does not retain original outlines

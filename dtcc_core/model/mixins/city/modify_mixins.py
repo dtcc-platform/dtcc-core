@@ -18,6 +18,7 @@ class CityModifyingMixin:
         roof_outlier_margin=1.5,
         overwrite=True,
         keep_roof_points=False,
+        default_ground_height: float | None = None,
     ) -> "T_City":
         """
         Calculate estimated_height from point cloud, preserving measured_height.
@@ -34,6 +35,9 @@ class CityModifyingMixin:
             Whether to overwrite existing height values.
         keep_roof_points : bool, default False
             Whether to keep extracted roof points as building geometry.
+        default_ground_height : float, optional
+            Ground height where the terrain has no value. By default none is
+            assumed and these buildings get no height.
 
         Returns
         -------
@@ -69,6 +73,7 @@ class CityModifyingMixin:
             roof_outlier_margin=roof_outlier_margin,
             overwrite=overwrite,
             keep_roof_points=keep_roof_points,
+            default_ground_height=default_ground_height,
         )
 
         self.replace_buildings(buildings_with_heights)
