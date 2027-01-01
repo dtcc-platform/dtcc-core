@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import html
 import json
 import os
 import re
@@ -65,6 +66,13 @@ OVERPASS_QUICK_FAILURE_SECONDS = float(
     os.environ.get("DTCC_OVERPASS_QUICK_FAILURE", "10")
 )
 OVERPASS_RETRY_STATUSES = (429, 500, 502, 503, 504)
+# Longest server error text added to an "invalid JSON" error.
+OVERPASS_ERROR_TEXT_LIMIT = 300
+# How much of a non-JSON answer is searched for Overpass error text. Overpass
+# error pages are a few hundred characters long.
+OVERPASS_ERROR_PAGE_SCAN = 20_000
+_PARAGRAPH_END = re.compile(r"</p\s*>", re.IGNORECASE)
+_HTML_TAG = re.compile(r"<[^<>]*>")
 # Wait before the first retry; it doubles before each later one.
 OVERPASS_RETRY_BACKOFF_SECONDS = 1.0
 # The longest Retry-After wait honoured before a retry. A server asking for a
@@ -210,6 +218,48 @@ def _quick_retry_delay(response, elapsed, attempt):
     return max(delay, retry_after), ""
 
 
+def _error_page_text(response):
+    """
+    Return the errors on an Overpass HTML error page as one line.
+
+    Overpass answers some failures with HTTP 200 and an HTML page instead of
+    JSON, one ``<p>`` paragraph per error, each starting with "Error:". Only
+    the first ``OVERPASS_ERROR_PAGE_SCAN`` characters of the body are read,
+    in time linear in their length. Each paragraph's text has its tags
+    removed, entities decoded, control characters and line breaks turned into
+    spaces and runs of whitespace collapsed. The errors are joined and cut to
+    ``OVERPASS_ERROR_TEXT_LIMIT`` characters. Returns "" when the body has no
+    such paragraph.
+    """
+    body = getattr(response, "text", "")
+    if not isinstance(body, str):
+        return ""
+    errors = []
+    for chunk in _PARAGRAPH_END.split(body[:OVERPASS_ERROR_PAGE_SCAN])[:-1]:
+        paragraph = _paragraph_text(chunk)
+        text = html.unescape(_HTML_TAG.sub("", paragraph))
+        text = " ".join("".join(c if c.isprintable() else " " for c in text).split())
+        if text.startswith("Error:"):
+            errors.append(text)
+    said = " ".join(errors)
+    if len(said) > OVERPASS_ERROR_TEXT_LIMIT:
+        said = said[: OVERPASS_ERROR_TEXT_LIMIT - 3] + "..."
+    return said
+
+
+def _paragraph_text(chunk):
+    """Return what follows the last ``<p>`` opening tag in ``chunk``, or ""."""
+    lower = chunk.lower()
+    start = lower.rfind("<p")
+    while start >= 0:
+        after = lower[start + 2 : start + 3]
+        if after == ">" or (after and after.isspace()):
+            close = chunk.find(">", start)
+            return chunk[close + 1 :] if close >= 0 else ""
+        start = lower.rfind("<p", 0, start)
+    return ""
+
+
 def _ask_endpoint(session, endpoint, query, request_timeout, attempt):
     """
     Send ``query`` to ``endpoint`` once.
@@ -229,8 +279,12 @@ def _ask_endpoint(session, endpoint, query, request_timeout, attempt):
         try:
             data = resp.json()
         except ValueError as e:
-            debug(f"Endpoint {endpoint} returned invalid JSON: {e}")
-            return None, f"invalid JSON from {endpoint}: {e}", None
+            problem = f"invalid JSON from {endpoint}: {e}"
+            said = _error_page_text(resp)
+            if said:
+                problem += f"; server said: {said}"
+            debug(f"Endpoint {endpoint} returned {problem}")
+            return None, problem, None
         debug(f"Overpass query successful via {endpoint}")
         data[OVERPASS_ENDPOINT_METADATA_KEY] = endpoint
         return data, None, None

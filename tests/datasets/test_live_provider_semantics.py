@@ -293,3 +293,40 @@ def test_redaction_keeps_the_text_after_a_secret() -> None:
     assert redact_url_secrets(message) == (
         "Max retries exceeded with url: /x?key=REDACTED) (Caused by Timeout)"
     )
+
+
+def test_overpass_error_page_mentioning_a_timeout_still_fails(monkeypatch):
+    """A mirror's broken answer fails the case even if its text says timeout."""
+    from dtcc_core.io.data import overpass
+
+    page = (
+        '<p><strong style="color:#FF0000">Error</strong>: runtime error: Query '
+        'timed out in "query" at line 1 after 26 seconds. HTTP 504 </p>'
+    )
+
+    class Response:
+        def __init__(self, status_code, text=""):
+            self.status_code = status_code
+            self.text = text
+            self.headers = {}
+
+        def json(self):
+            raise ValueError("Expecting value: line 1 column 1 (char 0)")
+
+    class Session:
+        def post(self, endpoint, data, timeout):
+            if endpoint == "https://a.example":
+                return Response(502)
+            return Response(200, page)
+
+    monkeypatch.setattr(
+        overpass, "OVERPASS_ENDPOINTS", ["https://a.example", "https://b.example"]
+    )
+    monkeypatch.setattr(overpass, "OVERPASS_RETRIES", 0)
+    monkeypatch.setattr(overpass, "create_retry_session", lambda: Session())
+
+    with pytest.raises(RuntimeError) as info:
+        overpass.query_overpass_with_failover("[out:json];")
+
+    assert "server said: Error: runtime error: Query timed out" in str(info.value)
+    assert is_transient_live_failure(info.value) is False
