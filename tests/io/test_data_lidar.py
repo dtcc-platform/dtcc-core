@@ -49,6 +49,34 @@ def test_download_lidar_uses_stable_filename_order(
     ]
 
 
+def test_download_lidar_with_output_dir_keeps_map_in_cache(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    cache = tmp_path / "cache"
+    output = tmp_path / "output"
+    monkeypatch.setattr(lidar, "user_cache_dir", lambda appname: str(cache))
+    monkeypatch.setattr(
+        lidar,
+        "post_lidar_request",
+        lambda *args, **kwargs: {"tiles": [{"filename": "tile_a.laz"}]},
+    )
+    plot_bboxes = Mock()
+    monkeypatch.setattr(lidar, "plot_bboxes_folium", plot_bboxes)
+    run = Mock()
+    monkeypatch.setattr(lidar, "run_download_files", run)
+
+    files = lidar.download_lidar(
+        (0, 0, 10, 10), Mock(), base_url="http://example.test", output_dir=str(output)
+    )
+
+    assert files == [str(output / "tile_a.laz")]
+    run.assert_called_once_with(
+        "http://example.test", ["tile_a.laz"], output_dir=str(output)
+    )
+    assert plot_bboxes.call_args.kwargs["out_html"] == str(cache / "client_map.html")
+    assert cache.is_dir()
+
+
 def test_run_download_files_reports_all_cached_and_skips_downloader(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
