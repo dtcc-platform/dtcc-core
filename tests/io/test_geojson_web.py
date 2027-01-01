@@ -11,21 +11,28 @@ import dtcc_core.datasets as datasets
 from dtcc_core.datasets import attach_dataset_context
 from dtcc_core.io.geojson import (
     exported_coordinates,
+    exported_parts,
     feature_collection,
     polygon_rings,
     positions,
     resolve_source_crs,
 )
 from dtcc_core.model import (
+    Bounds,
+    Building,
     CalibrationGrid,
+    City,
     Field,
+    GeometryType,
     Mesh,
     MultiLineString,
     Object,
     Point,
+    Raster,
     RoadNetwork,
     SensorCollection,
     Surface,
+    Terrain,
     TimeSeries,
     Transform,
     VehicleCollection,
@@ -477,3 +484,100 @@ def test_point_collection_members_with_conflicting_crs_raise(kind):
 
     with pytest.raises(ValueError, match="Conflicting CRS declarations"):
         collection.to_geojson()
+
+
+def _city_with_terrain(offset=(0.0, 0.0, 0.0)):
+    city = City()
+    city.transform.srs = "EPSG:3006"
+    city.transform.set_translation(*offset)
+    raster = Raster()
+    raster.data = np.zeros((4, 4))
+    raster.set_bounds(Bounds(0.0, 0.0, 40.0, 40.0))
+    terrain = Terrain()
+    terrain.add_geometry(raster, GeometryType.RASTER)
+    city.add_terrain(terrain)
+    building = Building(attributes={"height": 10.0})
+    building.add_geometry(Surface(vertices=SQUARE * 10), GeometryType.LOD0)
+    city.add_buildings([building])
+    return city
+
+
+def test_city_geojson_does_not_copy_the_terrain(monkeypatch):
+    city = _city_with_terrain()
+
+    def refuse(self, memo):
+        raise AssertionError("the terrain was copied")
+
+    monkeypatch.setattr(Terrain, "__deepcopy__", refuse, raising=False)
+
+    collection = city.to_geojson(crs=None)
+
+    assert len(collection["features"]) == 1
+
+
+def test_city_geojson_applies_the_city_offset_to_the_footprints():
+    t = (319000.0, 6399000.0, 0.0)
+    city = _city_with_terrain(offset=t)
+    stored = city.buildings[0].get_geometry(GeometryType.LOD0).vertices.copy()
+
+    collection = city.to_geojson(crs=None)
+
+    [ring] = collection["features"][0]["geometry"]["coordinates"]
+    assert sorted({tuple(p[:2]) for p in ring}) == sorted(
+        {(x + t[0], y + t[1]) for x, y in (SQUARE * 10)[:, :2]}
+    )
+    np.testing.assert_array_equal(
+        city.buildings[0].get_geometry(GeometryType.LOD0).vertices, stored
+    )
+    assert city.transform.affine[0, 3] == t[0]
+
+
+def test_city_geojson_rejects_a_nested_transform_outside_the_buildings():
+    city = _city_with_terrain(offset=(10.0, 0.0, 0.0))
+    city.terrain.transform.set_translation(5.0, 0.0, 0.0)
+
+    with pytest.raises(ValueError, match="Terrain below the root"):
+        city.to_geojson(crs=None)
+
+
+def test_exported_parts_copies_only_the_parts_in_the_exported_frame():
+    obj = Object()
+    obj.transform.affine = MIRROR.copy()
+    obj.transform.affine[1, 3] = 10.0
+    point = Point(x=1.0, y=2.0)
+    child, other = Object(), Object()
+    child.add_geometry(point, id="first")
+    child.add_geometry(point, id="second")
+    other.add_geometry(Point(x=5.0, y=5.0), id="untouched")
+    obj.add_child(child)
+    obj.add_child(other)
+
+    [exported] = exported_parts(obj, [child])
+
+    [first, second] = exported.get_geometries()
+    assert first is second
+    assert (first.x, first.y) == (-1.0, 12.0)
+    assert (point.x, point.y) == (1.0, 2.0)
+    assert exported is not child
+
+
+def test_exported_parts_accepts_a_geometry_part():
+    obj = Object()
+    obj.transform.set_translation(10.0, 0.0, 0.0)
+    point = Point(x=1.0, y=2.0)
+    obj.add_geometry(point, id="location")
+
+    [exported] = exported_parts(obj, [point])
+
+    assert (exported.x, exported.y) == (11.0, 2.0)
+    assert point.x == 1.0
+
+
+@pytest.mark.parametrize("outside", ["model", "detached"])
+def test_exported_parts_rejects_a_part_not_nested_in_the_model(outside):
+    obj = Object()
+    obj.transform.set_translation(10.0, 0.0, 0.0)
+    part = obj if outside == "model" else Object()
+
+    with pytest.raises(ValueError, match="is not nested in it"):
+        exported_parts(obj, [part])

@@ -103,7 +103,62 @@ def exported_coordinates(model):
         members) has a non-identity transform.
     """
     result = deepcopy(model)
-    below = list({id(node): node for node in _members(result)}.values())
+    below = _below_root(result, model)
+    root = getattr(result, "transform", None)
+    if _moves(root):
+        _into_frame((result, *below), root)
+        root.affine = np.eye(4)
+    return result
+
+
+def exported_parts(model, parts):
+    """Return copies of some objects of a model in the model's exported frame.
+
+    Like :func:`exported_coordinates`, but only ``parts`` are copied: use it
+    when an export reads a few members of a large model, such as the buildings
+    of a City. The model's root transform is applied once to every coordinate
+    array of the copies and of everything nested in them. The whole model is
+    still checked for nested transforms, without being copied. Neither the
+    model nor ``parts`` is modified.
+
+    Parameters
+    ----------
+    model : Model
+        The model being exported; its root transform defines the frame.
+    parts : iterable of Model
+        Objects or geometries nested in ``model``.
+
+    Returns
+    -------
+    list
+        Transformed copies of ``parts``, in order. Members shared between
+        parts stay shared and are transformed once.
+
+    Raises
+    ------
+    ValueError
+        If any geometry or object below the root of ``model`` has a
+        non-identity transform, or a part is not nested in ``model``.
+    """
+    parts = list(parts)
+    below = {id(node) for node in _below_root(model, model)}
+    for part in parts:
+        if id(part) not in below:
+            raise ValueError(
+                f"Cannot export part of {type(model).__name__}: a "
+                f"{type(part).__name__} in parts is not nested in it"
+            )
+    copies = deepcopy(parts)
+    root = getattr(model, "transform", None)
+    if _moves(root):
+        nodes = {id(node): node for part in copies for node in (part, *_members(part))}
+        _into_frame(nodes.values(), root)
+    return copies
+
+
+def _below_root(value, model):
+    """Return each node below ``value`` once, refusing nested transforms."""
+    below = list({id(node): node for node in _members(value)}.values())
     for node in below:
         if not np.array_equal(node.transform.affine, np.eye(4)):
             raise ValueError(
@@ -111,14 +166,18 @@ def exported_coordinates(model):
                 "below the root has a non-identity transform, and no composition "
                 "rule is defined for nested transforms"
             )
-    root = getattr(result, "transform", None)
-    if root is not None and not np.array_equal(root.affine, np.eye(4)):
-        mirror = np.linalg.det(root.affine[:3, :3]) < 0
-        for node in (result, *below):
-            _apply(node, root)
-            _keep_facing(node, mirror)
-        root.affine = np.eye(4)
-    return result
+    return below
+
+
+def _moves(transform):
+    return transform is not None and not np.array_equal(transform.affine, np.eye(4))
+
+
+def _into_frame(nodes, root):
+    mirror = np.linalg.det(root.affine[:3, :3]) < 0
+    for node in nodes:
+        _apply(node, root)
+        _keep_facing(node, mirror)
 
 
 def positions(array, source_crs, crs):
