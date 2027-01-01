@@ -12,8 +12,8 @@ from pydantic import (
     Field,
     FiniteFloat,
     PrivateAttr,
+    SecretStr,
     StrictBool,
-    ValidationError,
     field_validator,
     model_validator,
 )
@@ -31,7 +31,7 @@ from ._weather_history import (
 )
 from ._weather_history_open_meteo import _build_open_meteo
 from ._weather_history_smhi import _build_smhi
-from .dataset import DatasetDescriptor
+from .dataset import DatasetDescriptor, _CredentialArgs
 from .providers import provider_entry
 from .weather import PARAMETER_NAMES, _resolve_parameter
 
@@ -68,7 +68,7 @@ class _WeatherHistoryQueryArgs(BaseModel):
     max_requests: int = Field(2000, gt=0)
     max_download_bytes: int = Field(100 * 1024 * 1024, gt=0)
     cache_ttl_s: FiniteFloat = Field(300.0, ge=0)
-    api_key: str | None = Field(None, exclude=True, repr=False)
+    api_key: SecretStr | None = Field(None, exclude=True, repr=False)
     _wgs84: tuple[float, float] = PrivateAttr()
 
     @model_validator(mode="before")
@@ -162,7 +162,7 @@ class _WeatherHistoryQueryArgs(BaseModel):
             if self.max_distance_m is not None:
                 raise ValueError("max_distance_m applies only to SMHI")
             self.model = "era5"
-            if self.api_key is not None and not self.api_key.strip():
+            if self.api_key is not None and not self.api_key.get_secret_value().strip():
                 raise ValueError("api_key must be non-empty when supplied")
         xy = reproject_array(np.array([[*self.location, 0.0]]), self.crs, "EPSG:4326")[
             0
@@ -180,7 +180,7 @@ class _WeatherHistoryQueryArgs(BaseModel):
         return self
 
 
-class WeatherHistoryDatasetArgs(_WeatherHistoryQueryArgs):
+class WeatherHistoryDatasetArgs(_CredentialArgs, _WeatherHistoryQueryArgs):
     """Historical weather at a point, with a half-open UTC time range.
 
     Locations use SWEREF99 TM by default; Bounds use their center and Z is ignored.
@@ -225,20 +225,6 @@ class WeatherHistoryDatasetArgs(_WeatherHistoryQueryArgs):
         if self.source != "smhi" and self.include_historical_locations:
             raise ValueError("include_historical_locations applies only to SMHI")
         return self
-
-    @model_validator(mode="wrap")
-    @classmethod
-    def _validate_without_credential_input(cls, values, handler):
-        try:
-            return handler(values)
-        except ValidationError as exc:
-            if isinstance(values, Mapping) and "api_key" not in values:
-                raise
-            # Model-level errors can attach the whole request as input.
-            sanitized = ValidationError.from_exception_data(
-                exc.title, exc.errors(include_input=False, include_url=False)
-            )
-        raise sanitized
 
 
 class WeatherHistoryDataset(DatasetDescriptor):

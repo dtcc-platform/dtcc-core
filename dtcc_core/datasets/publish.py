@@ -400,10 +400,9 @@ class DatasetUploadClient:
                 detail=detail,
                 failure_class="tls",
             ) from None
-        # requests repeats a rejected header value, the token included, in its
-        # error text. Raising after the except block keeps that error out of
-        # __context__ as well.
-        except requests.exceptions.InvalidHeader:
+        # Both errors hold the rejected header value, the token included. Raising
+        # after the except block keeps them out of __context__ as well.
+        except (requests.exceptions.InvalidHeader, UnicodeEncodeError):
             invalid_header = True
         except requests.ConnectionError as error:
             detail = _sanitize_error_text(str(error), token=self.token)

@@ -14,12 +14,13 @@ from typing import Any
 
 from platformdirs import user_cache_dir
 
-from ..dataset import DatasetDescriptor, DatasetUpstreamError
+from ..dataset import DatasetUpstreamError
 from .base import (
     TransportProviderResult,
     VehicleRecord,
     make_config_error,
     normalize_gtfs_route_type,
+    request_with_credential,
 )
 
 REGIONAL_RT_URL = (
@@ -213,17 +214,14 @@ def _fetch_realtime_payload(
     api_key: str,
     timeout_s: float,
 ) -> bytes:
-    url = _realtime_url(operator, feed)
-    try:
-        response = requests.get(url, params={"key": api_key}, timeout=timeout_s)
-        response.raise_for_status()
-        return response.content
-    except requests.RequestException as exc:
-        # The request URL carries the API key, so the original exception is not
-        # chained: tracebacks would print it. The message keeps a redacted copy.
-        raise DatasetDescriptor.build_upstream_error(
-            "transit_vehicles", "fetch_gtfs_realtime", url, exc
-        ) from None
+    return request_with_credential(
+        requests.get,
+        _realtime_url(operator, feed),
+        operation="fetch_gtfs_realtime",
+        read=lambda response: response.content,
+        params={"key": api_key},
+        timeout=timeout_s,
+    )
 
 
 def _fetch_route_metadata(
@@ -239,18 +237,17 @@ def _fetch_route_metadata(
         return _read_routes_csv(cached.read_text(encoding="utf-8"))
 
     url = _static_url(operator, feed)
-    try:
-        response = requests.get(url, params={"key": api_key}, timeout=timeout_s)
-        response.raise_for_status()
-    except requests.RequestException as exc:
-        # The request URL carries the API key, so the original exception is not
-        # chained: tracebacks would print it. The message keeps a redacted copy.
-        raise DatasetDescriptor.build_upstream_error(
-            "transit_vehicles", "fetch_gtfs_static", url, exc
-        ) from None
+    content = request_with_credential(
+        requests.get,
+        url,
+        operation="fetch_gtfs_static",
+        read=lambda response: response.content,
+        params={"key": api_key},
+        timeout=timeout_s,
+    )
 
     try:
-        with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        with zipfile.ZipFile(io.BytesIO(content)) as archive:
             routes_txt = archive.read("routes.txt").decode("utf-8-sig")
     except (KeyError, zipfile.BadZipFile, UnicodeDecodeError) as exc:
         raise DatasetUpstreamError(

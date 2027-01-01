@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 
 import numpy as np
-from pydantic import Field, field_validator
+from pydantic import Field, SecretStr, field_validator
 
 from ..common import info, warning
 from ..common.progress import ProgressTracker, report_progress
@@ -28,7 +28,12 @@ from ..model.object import Object, VehicleCollection
 from ..model.values import Field as DtccField
 from ..reproject.bounds import bounds_to_wgs84, is_wgs84_crs
 from ..reproject.reproject import reproject_array
-from .dataset import DatasetBaseArgs, DatasetDescriptor, DatasetUpstreamError
+from .dataset import (
+    DatasetBaseArgs,
+    DatasetDescriptor,
+    DatasetUpstreamError,
+    _CredentialArgs,
+)
 from .providers import provider_entry
 from .transport.base import SUPPORTED_TRANSIT_MODES, TransitMode
 from .transport.trafiklab_gtfs import (
@@ -44,7 +49,7 @@ ProviderName = Literal["auto", "trafiklab", "vasttrafik"]
 GTFSFeed = Literal["regional", "sweden"]
 
 
-class TransitVehiclesArgs(DatasetBaseArgs):
+class TransitVehiclesArgs(_CredentialArgs, DatasetBaseArgs):
     """Arguments for the live public transport vehicle dataset."""
 
     modes: tuple[TransitMode, ...] | None = Field(
@@ -73,15 +78,19 @@ class TransitVehiclesArgs(DatasetBaseArgs):
         "regional",
         description='Trafiklab GTFS feed family: "regional" or "sweden".',
     )
-    api_key: str | None = Field(
+    # Credentials: exclude=True keeps them out of DatasetContext, every manifest
+    # and every upload; SecretStr masks them in repr and str.
+    api_key: SecretStr | None = Field(
         None,
+        exclude=True,
         description=(
             "Trafiklab API key. If omitted, TRAFIKLAB_API_KEY or "
             "SAMTRAFIKEN_API_KEY is used."
         ),
     )
-    vasttrafik_authentication_key: str | None = Field(
+    vasttrafik_authentication_key: SecretStr | None = Field(
         None,
+        exclude=True,
         description=(
             "Västtrafik Autentiseringsnyckel / Authentication key. Create an "
             "application at https://developer.vasttrafik.se/, subscribe that "
@@ -548,7 +557,7 @@ def _build_transit_vehicles(
                         dataset_name=dataset_name,
                         bounds_wgs84=bounds_wgs84,
                         requested_modes=modes,
-                        api_key=args.api_key,
+                        api_key=_secret(args.api_key),
                         operators=args.operators,
                         feed=args.feed,
                         timeout_s=args.timeout_s,
@@ -561,7 +570,7 @@ def _build_transit_vehicles(
                         dataset_name=dataset_name,
                         bounds_wgs84=bounds_wgs84,
                         requested_modes=modes,
-                        authentication_key=args.vasttrafik_authentication_key,
+                        authentication_key=_secret(args.vasttrafik_authentication_key),
                         timeout_s=args.timeout_s,
                         include_unknown_modes=args.include_unknown_modes,
                         strict_live=args.strict_live,
@@ -656,6 +665,10 @@ def _build_transit_vehicles(
             if args.format == "pb":
                 return collection.to_proto().SerializeToString()
             return collection
+
+
+def _secret(value: SecretStr | None) -> str | None:
+    return None if value is None else value.get_secret_value()
 
 
 def _select_providers(

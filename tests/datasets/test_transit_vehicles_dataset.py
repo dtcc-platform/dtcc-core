@@ -1,4 +1,5 @@
 import importlib
+import traceback
 
 import numpy as np
 import pytest
@@ -572,43 +573,21 @@ def test_trafiklab_static_route_metadata_normalizes_modes():
     assert routes["tram-1"]["mode"] == "tram"
 
 
-def test_vasttrafik_positions_403_explains_subscription():
-    class RequestException(Exception):
-        pass
-
-    class HTTPError(RequestException):
-        def __init__(self):
-            self.response = type("Response", (), {"status_code": 403})()
-
-    class Response:
-        def raise_for_status(self):
-            raise HTTPError()
-
-    Requests = type(
-        "Requests",
-        (),
-        {
-            "RequestException": RequestException,
-            "get": staticmethod(
-                lambda url, params=None, headers=None, timeout=None: Response()
-            ),
-        },
-    )
+def test_vasttrafik_positions_403_explains_subscription(monkeypatch):
+    import requests
 
     module = importlib.import_module("dtcc_core.datasets.transport.vasttrafik")
+    response = requests.Response()
+    response.status_code = 403
+    monkeypatch.setattr(requests, "get", lambda url, **kwargs: response)
 
-    with pytest.raises(DatasetUpstreamError) as exc:
-        module._fetch_positions(
-            Requests,
-            token="token",
-            bounds_wgs84=(11.9, 57.6, 12.1, 57.8),
-            requested_modes=("bus",),
-            timeout_s=1.0,
-        )
+    error = _isolated_upstream_error(
+        _vasttrafik_fetches(module, requests, "s3cr3t")["positions"], "s3cr3t"
+    )
 
-    assert exc.value.status_code == 403
-    assert "Planera Resa v4" in exc.value.message
-    assert "Subscribe" in exc.value.message
+    assert error.status_code == 403
+    assert "Planera Resa v4" in error.message
+    assert "Subscribe" in error.message
 
 
 def test_missing_trafiklab_key_strict_raises(monkeypatch):
@@ -625,6 +604,29 @@ def test_missing_trafiklab_key_strict_raises(monkeypatch):
         )
 
 
+def _isolated_upstream_error(fetch, secret):
+    """Fail ``fetch`` alone, then inside a caller's handler; return the first error.
+
+    Neither traceback may show ``secret`` or the exception the caller is handling.
+    """
+    with pytest.raises(DatasetUpstreamError) as alone:
+        fetch()
+    assert alone.value.__cause__ is None
+    assert alone.value.__context__ is None
+
+    try:
+        raise RuntimeError("caller-secret")
+    except RuntimeError:
+        with pytest.raises(DatasetUpstreamError) as nested:
+            fetch()
+
+    for error in (alone.value, nested.value):
+        rendered = "".join(traceback.format_exception(error))
+        assert secret not in rendered
+        assert "caller-secret" not in rendered
+    return alone.value
+
+
 @pytest.mark.parametrize("fetch", ["_fetch_realtime_payload", "_fetch_route_metadata"])
 def test_trafiklab_request_errors_do_not_expose_the_api_key(
     fetch, tmp_path, monkeypatch
@@ -636,7 +638,10 @@ def test_trafiklab_request_errors_do_not_expose_the_api_key(
         module, "_cached_routes_path", lambda operator, feed: tmp_path / "routes.csv"
     )
 
+    secret = "s3cr3t-key"
+
     def get(url, params=None, timeout=None):
+        assert params == {"key": secret}
         prepared = requests.Request("GET", url, params=params).prepare()
         response = requests.Response()
         response.status_code = 403
@@ -646,16 +651,15 @@ def test_trafiklab_request_errors_do_not_expose_the_api_key(
 
     monkeypatch.setattr(requests, "get", get)
 
-    with pytest.raises(DatasetUpstreamError) as exc:
-        getattr(module, fetch)(
-            requests, operator="sl", feed="sl", api_key="s3cr3t-key", timeout_s=1.0
-        )
+    error = _isolated_upstream_error(
+        lambda: getattr(module, fetch)(
+            requests, operator="sl", feed="sl", api_key=secret, timeout_s=1.0
+        ),
+        secret,
+    )
 
-    assert exc.value.status_code == 403
-    assert "s3cr3t-key" not in str(exc.value)
-    assert "key=REDACTED" in str(exc.value)
-    assert exc.value.__cause__ is None
-    assert exc.value.__suppress_context__
+    assert error.status_code == 403
+    assert "key=REDACTED" in str(error)
 
 
 def test_trafiklab_certificate_failure_is_not_transient(tmp_path, monkeypatch):
@@ -697,29 +701,33 @@ def _vasttrafik_fetches(module, requests, secret):
 
 
 @pytest.mark.parametrize("fetch", ["token", "positions"])
-def test_vasttrafik_request_errors_do_not_expose_the_credential(fetch):
-    import traceback
-
+@pytest.mark.parametrize(
+    "separator, error_name",
+    [("\n", "InvalidHeader"), ("\u2019", "UnicodeEncodeError")],
+    ids=["newline", "non_latin1"],
+)
+def test_vasttrafik_request_errors_do_not_expose_the_credential(
+    fetch, separator, error_name, monkeypatch
+):
     import requests
 
     module = importlib.import_module("dtcc_core.datasets.transport.vasttrafik")
-    # requests rejects a header value with a newline before sending anything,
-    # and its error message repeats the value.
-    secret = "fake\ns3cr3t-credential"
+    # Both header values are rejected before a plain HTTP connection is opened,
+    # and the resulting exception holds the value.
+    monkeypatch.setattr(module, "TOKEN_URL", "http://vasttrafik.invalid/token")
+    monkeypatch.setattr(module, "POSITIONS_URL", "http://vasttrafik.invalid/positions")
+    secret = "s3cr3t-credential"
 
-    with pytest.raises(DatasetUpstreamError) as exc:
-        _vasttrafik_fetches(module, requests, secret)[fetch]()
+    error = _isolated_upstream_error(
+        _vasttrafik_fetches(module, requests, f"fake{separator}{secret}")[fetch],
+        secret,
+    )
 
-    rendered = "".join(traceback.format_exception(exc.value))
-    assert "s3cr3t-credential" not in rendered
-    assert "InvalidHeader" in str(exc.value)
-    assert exc.value.__cause__ is None
-    assert exc.value.__suppress_context__
+    assert error_name in str(error)
+    assert error.failure_class == "request"
 
 
 def test_vasttrafik_strict_failure_does_not_expose_the_key(monkeypatch):
-    import traceback
-
     monkeypatch.delenv("VASTTRAFIK_AUTHENTICATION_KEY", raising=False)
     module = importlib.import_module("dtcc_core.datasets.transport.vasttrafik")
 
