@@ -107,6 +107,7 @@ class PrintableCityTilesDataset(DatasetDescriptor):
     """Terrain and buildings in millimetre STLs with matching magnetic bases."""
 
     name = NAME
+    crs_describes_bounds = True
     title = "Printable City Tiles"
     description = "City tiles with magnet pockets, a matching base and a map overlay."
     ArgsModel = PrintableCityTilesArgs

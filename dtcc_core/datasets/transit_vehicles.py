@@ -135,6 +135,7 @@ class TransitVehiclesDataset(DatasetDescriptor):
     """
 
     name = "transit_vehicles"
+    crs_describes_bounds = True
     title = "Live Transit Vehicles"
     description = (
         "Fetch a live snapshot of public transport vehicle positions from "

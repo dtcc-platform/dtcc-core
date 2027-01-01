@@ -62,6 +62,7 @@ class CalibrationGridDataset(DatasetDescriptor):
     """
 
     name = "calibration_grid"
+    crs_describes_bounds = True
     title = "Calibration Grid"
     description = (
         "Deterministic synthetic line grid spanning the requested bounds, "

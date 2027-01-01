@@ -378,6 +378,7 @@ class OceanDataset(DatasetDescriptor):
     """
 
     name = "ocean"
+    crs_describes_bounds = True
     title = "Ocean Observations"
     description = (
         "Oceanographic observations from SMHI OcObs (latest-hour snapshot) "

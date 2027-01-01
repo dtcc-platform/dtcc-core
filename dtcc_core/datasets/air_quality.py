@@ -557,6 +557,7 @@ class AirQualityDataset(DatasetDescriptor):
     """
 
     name = "air_quality"
+    crs_describes_bounds = True
     title = "Air Quality Observations"
     description = (
         "Air-quality station measurements from the SMHI datavardluft API "
