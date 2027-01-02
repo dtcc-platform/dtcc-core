@@ -635,7 +635,7 @@ class DatasetDescriptor(ABC):
         try:
             return version("dtcc-core")
         except PackageNotFoundError:
-            return "0.9.8"
+            return "0.9.9dev"
 
     def describe(self) -> dict[str, Any]:
         """Return the dataset contract used by Python clients and web services."""
