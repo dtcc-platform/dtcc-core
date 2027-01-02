@@ -98,6 +98,7 @@ import tracemalloc
 import rasterio
 from affine import Affine
 from rasterio.enums import ColorInterp, MaskFlags
+from rasterio.env import get_gdal_config
 
 from dtcc_core.io import raster as raster_io
 from dtcc_core.model import Raster
@@ -325,3 +326,257 @@ def test_merging_tiles_with_different_nodata_warns(tmp_path, caplog):
     merged = io.load_raster(paths)
     assert merged.nodata == -9999.0
     assert "nodata" in caplog.text and "b.tif" in caplog.text
+
+
+# Cloud-optimized GeoTIFF writer
+
+
+def assert_valid_cog(path):
+    from rio_cogeo.cogeo import cog_validate
+
+    is_valid, errors, _ = cog_validate(path, quiet=True)
+    assert is_valid, errors
+
+
+def sweref(data, **kwargs):
+    return georeferenced(data, crs="EPSG:3006", **kwargs)
+
+
+def dem(shape=(64, 48)):
+    return np.linspace(0.0, 300.0, np.prod(shape), dtype=np.float32).reshape(shape)
+
+
+def test_cog_keeps_dem_values_grid_and_nodata(tmp_path):
+    data = dem()
+    data[:8, :8] = -9999.0
+    path = tmp_path / "dem.cog.tif"
+    sweref(data, nodata=-9999.0).save(path, web_optimized=False)
+    assert [p.name for p in tmp_path.iterdir()] == ["dem.cog.tif"]
+    assert_valid_cog(path)
+    with rasterio.open(path) as src:
+        assert src.crs.to_epsg() == 3006
+        assert src.transform == Affine(0.5, 0.0, 672500.0, 0.0, -0.5, 6577500.0)
+        assert src.mask_flag_enums == ([MaskFlags.nodata],)
+    loaded = io.load_raster(path)
+    np.testing.assert_array_equal(loaded.data, data)
+    assert loaded.nodata == -9999.0
+
+
+def test_cog_round_trips_rgb_band_layout(tmp_path):
+    data = samples((64, 48, 3))
+    path = tmp_path / "out.cog.tif"
+    sweref(data).save(path, web_optimized=False)
+    assert_valid_cog(path)
+    np.testing.assert_array_equal(io.load_raster(path).data, data)
+
+
+def test_cog_keeps_the_alpha_band(tmp_path):
+    data = samples((64, 48, 4))
+    path = tmp_path / "rgba.cog.tif"
+    sweref(data).save(path, alpha=True, web_optimized=False)
+    assert_valid_cog(path)
+    with rasterio.open(path) as src:
+        assert src.count == 4
+        assert src.colorinterp[-1] == ColorInterp.alpha
+        np.testing.assert_array_equal(src.read(4), data[..., 3])
+
+
+@pytest.mark.parametrize("dtype", [np.uint16, np.float32])
+@pytest.mark.parametrize(
+    "ext, options",
+    [("tif", {}), ("cog.tif", {"web_optimized": False})],
+    ids=["tif", "cog"],
+)
+def test_four_band_non_byte_alpha_labels_band_four(tmp_path, dtype, ext, options):
+    data = np.full((16, 16, 4), [10, 0, 10, 1], dtype=dtype)
+    path = tmp_path / f"rgba.{ext}"
+    sweref(data).save(path, alpha=True, **options)
+    with rasterio.open(path) as src:
+        assert src.colorinterp == (
+            ColorInterp.red,
+            ColorInterp.green,
+            ColorInterp.blue,
+            ColorInterp.alpha,
+        )
+        np.testing.assert_array_equal(np.moveaxis(src.read(), 0, -1), data)
+
+
+def test_lossless_cog_preserves_int64_near_nodata_and_transparent_rgb(tmp_path):
+    # int64 beyond float64 precision (2**53)
+    i64 = (2**53 + 1 + np.arange(256, dtype=np.int64)).reshape(16, 16)
+    p_i64 = tmp_path / "i64.cog.tif"
+    sweref(i64).save(p_i64, web_optimized=False)
+    assert_valid_cog(p_i64)
+    np.testing.assert_array_equal(io.load_raster(p_i64).data, i64)
+
+    # float32 one ULP above nodata
+    nd = np.float32(-9999.0)
+    near = np.full((16, 16), np.nextafter(nd, np.float32(0.0)), dtype=np.float32)
+    p_f32 = tmp_path / "near.cog.tif"
+    sweref(near, nodata=float(nd)).save(p_f32, web_optimized=False)
+    assert_valid_cog(p_f32)
+    np.testing.assert_array_equal(io.load_raster(p_f32).data, near)
+
+    # RGB values under alpha == 0
+    rgba = np.full((16, 16, 4), [10, 20, 30, 0], dtype=np.uint8)
+    p_rgba = tmp_path / "rgba0.cog.tif"
+    sweref(rgba).save(p_rgba, alpha=True, web_optimized=False)
+    assert_valid_cog(p_rgba)
+    np.testing.assert_array_equal(io.load_raster(p_rgba).data, rgba)
+
+
+def test_cog_without_crs_keeps_its_grid(tmp_path):
+    data = dem()
+    path = tmp_path / "dem.cog.tif"
+    georeferenced(data).save(path, web_optimized=False)
+    assert_valid_cog(path)
+    with rasterio.open(path) as src:
+        assert src.crs is None
+        assert src.transform == Affine(0.5, 0.0, 672500.0, 0.0, -0.5, 6577500.0)
+    np.testing.assert_array_equal(io.load_raster(path).data, data)
+
+
+@pytest.mark.filterwarnings("error:'web_optomized' option is deprecated")
+def test_web_optimized_cog_is_masked_web_mercator(tmp_path):
+    path = tmp_path / "web.cog.tif"
+    sweref(samples((64, 48, 3))).save(path)
+    assert [p.name for p in tmp_path.iterdir()] == ["web.cog.tif"]
+    assert_valid_cog(path)
+    with rasterio.open(path) as src:
+        assert src.crs.to_epsg() == 3857
+        assert src.count == 3
+        assert src.mask_flag_enums[0] == [MaskFlags.per_dataset]
+        mask = src.dataset_mask() > 0
+        assert mask.any() and not mask.all()
+        assert not (src.read() == 0).all(axis=0)[mask].any()
+
+
+def test_web_optimized_cog_with_alpha_is_webp_web_mercator(tmp_path):
+    path = tmp_path / "web_rgba.cog.tif"
+    sweref(samples((64, 48, 4))).save(path, alpha=True)
+    assert_valid_cog(path)
+    with rasterio.open(path) as src:
+        assert src.crs.to_epsg() == 3857
+        assert src.count == 4
+        assert src.colorinterp[-1] == ColorInterp.alpha
+
+
+def test_web_optimized_cog_masks_nodata_pixels(tmp_path):
+    data = samples((64, 48, 3))
+    data[:32, :24] = 0
+    full_path = tmp_path / "full.cog.tif"
+    nodata_path = tmp_path / "nodata.cog.tif"
+    sweref(data).save(full_path)
+    sweref(data, nodata=0).save(nodata_path)
+    assert_valid_cog(nodata_path)
+    with rasterio.open(full_path) as full, rasterio.open(nodata_path) as masked:
+        assert masked.crs.to_epsg() == 3857
+        assert masked.mask_flag_enums[0] == [MaskFlags.per_dataset]
+        assert (masked.dataset_mask() > 0).sum() < (full.dataset_mask() > 0).sum()
+
+
+def test_web_optimized_cog_supports_single_band_uint8(tmp_path):
+    path = tmp_path / "gray.cog.tif"
+    sweref(samples((64, 48))).save(path)
+    assert_valid_cog(path)
+    with rasterio.open(path) as src:
+        assert src.crs.to_epsg() == 3857
+        assert src.count == 1
+        assert src.mask_flag_enums == ([MaskFlags.per_dataset],)
+
+
+def test_web_optimized_cog_refuses_non_uint8_data(tmp_path):
+    path = tmp_path / "dem.cog.tif"
+    with pytest.raises(ValueError, match="uint8"):
+        sweref(dem()).save(path)
+    assert not path.exists()
+
+
+@pytest.mark.parametrize(
+    "bands, alpha, hint",
+    [
+        (2, False, "web_optimized=False"),
+        (2, True, "web_optimized=False"),
+        (4, False, "alpha=True"),
+    ],
+    ids=["gray_alpha_unlabelled", "gray_alpha", "rgba_unlabelled"],
+)
+def test_web_optimized_cog_refuses_band_counts_its_codec_cannot_take(
+    tmp_path, bands, alpha, hint
+):
+    with pytest.raises(ValueError, match=f"not {bands}.*{hint}"):
+        sweref(samples((64, 48, bands))).save(tmp_path / "out.cog.tif", alpha=alpha)
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("crs", ["", "None"])
+def test_web_optimized_cog_refuses_a_raster_without_crs(tmp_path, crs):
+    path = tmp_path / "out.cog.tif"
+    with pytest.raises(ValueError, match="CRS"):
+        georeferenced(samples((64, 48, 3)), crs=crs).save(path)
+    assert not path.exists()
+
+
+@pytest.mark.parametrize(
+    "transform",
+    [
+        Affine(1, 0, 1000, 0, 1, 1000),
+        Affine(-1, 0, 1512, 0, -1, 1512),
+        Affine.translation(1000, 1512) @ Affine.rotation(90) @ Affine.scale(1, -1),
+    ],
+    ids=["flipped_y", "flipped_x", "rotated"],
+)
+def test_web_optimized_cog_refuses_non_north_up_transform(tmp_path, transform):
+    raster = Raster(data=samples((64, 48, 3)), georef=transform, crs="EPSG:3857")
+    with pytest.raises(ValueError, match="north-up"):
+        raster.save(tmp_path / "out.cog.tif")
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("nodata", [42, 255])
+def test_web_optimized_cog_refuses_alpha_with_nodata(tmp_path, nodata):
+    with pytest.raises(ValueError, match="alpha=True.*nodata"):
+        sweref(samples((64, 48, 4)), nodata=nodata).save(
+            tmp_path / "out.cog.tif", alpha=True
+        )
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_cog_format_option_and_uppercase_suffix_write_cog(tmp_path):
+    raster = sweref(dem())
+    by_format, by_suffix = tmp_path / "out.tif", tmp_path / "out.COG.TIF"
+    raster.save(by_format, format="cog.tif", web_optimized=False)
+    raster.save(by_suffix, web_optimized=False)
+    assert_valid_cog(by_format)
+    with rasterio.open(by_format) as a, rasterio.open(by_suffix) as b:
+        assert a.profile == b.profile
+        np.testing.assert_array_equal(a.read(), b.read())
+
+
+def test_cog_removes_its_temporary_file_when_translation_fails(tmp_path, monkeypatch):
+    def fail(*args, **kwargs):
+        raise RuntimeError("translate failed")
+
+    monkeypatch.setattr("rio_cogeo.cogeo.cog_translate", fail)
+    with pytest.raises(RuntimeError, match="translate failed"):
+        sweref(samples((64, 48, 3))).save(tmp_path / "out.cog.tif")
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "env_options", [{}, {"GDAL_CACHEMAX": 300 * 1024**2}], ids=["inherited", "set"]
+)
+def test_cog_export_keeps_the_callers_gdal_cache_limit(tmp_path, env_options):
+    with rasterio.Env(**env_options):
+        limit = get_gdal_config("GDAL_CACHEMAX")
+        sweref(dem()).save(tmp_path / "out.cog.tif", web_optimized=False)
+        assert get_gdal_config("GDAL_CACHEMAX") == limit
+
+
+def test_cog_leaves_no_mask_file_when_gdal_writes_external_masks(tmp_path):
+    # GDAL before 3.9 writes masks to .msk files by default.
+    with rasterio.Env(GDAL_TIFF_INTERNAL_MASK=False):
+        sweref(samples((64, 48, 3))).save(tmp_path / "out.cog.tif")
+    assert [p.name for p in tmp_path.iterdir()] == ["out.cog.tif"]
+    with rasterio.open(tmp_path / "out.cog.tif") as src:
+        assert src.mask_flag_enums[0] == [MaskFlags.per_dataset]

@@ -1,3 +1,5 @@
+import os
+import tempfile
 import warnings
 from functools import cache, partial
 from pathlib import Path
@@ -5,7 +7,9 @@ from pathlib import Path
 import numpy as np
 import rasterio
 import rasterio.merge
+import rasterio.shutil
 from PIL import Image
+from rasterio.env import get_gdal_config, set_gdal_config
 
 from ..model import Raster
 from . import generic
@@ -114,32 +118,24 @@ def _save_json_raster(raster, path):
 
 # Largest array copied at once when writing (height, width, channels) data.
 WRITE_STRIP_BYTES = 8 * 1024**2
+# GDAL block cache limit while a COG is exported.
+COG_GDAL_CACHE_BYTES = 64 * 1024**2
 
 
-def _save_geotif(raster, path, alpha=False):
-    """Write a GeoTIFF with the raster's CRS and nodata, if set.
-
-    (height, width, channels) data is written in windows of at most
-    WRITE_STRIP_BYTES, all bands of a window at once, so no band-first copy of
-    the whole array is made and each compressed strip is written once.
-    With ``alpha=True`` the last band is labelled alpha, which GeoTIFF supports
-    for two bands (gray, alpha) or four (red, green, blue, alpha); otherwise no
-    band is, whatever the band count. A CRS of "" or "None" (how the loader
-    records a file without one) is not written.
-    """
+def _geotiff_profile(raster: Raster, *, alpha: bool = False, **extra) -> dict:
+    """Build a rasterio GeoTIFF profile for ``raster`` and validate ``alpha``."""
     if alpha and raster.channels not in (2, 4):
         raise ValueError(
             f"alpha needs a raster with 2 or 4 bands, not {raster.channels}"
         )
-    data = raster.data
     profile = dict(
         driver="GTiff",
         height=raster.height,
         width=raster.width,
         count=raster.channels,
-        dtype=data.dtype,
+        dtype=raster.data.dtype,
         transform=raster.georef,
-        compress="DEFLATE",
+        **extra,
     )
     if raster.crs and raster.crs != "None":
         profile["crs"] = raster.crs
@@ -147,15 +143,130 @@ def _save_geotif(raster, path, alpha=False):
         profile["nodata"] = raster.nodata
     if raster.channels > 1:
         profile["alpha"] = "YES" if alpha else "UNSPECIFIED"
+        if alpha and raster.channels == 4:
+            profile["photometric"] = "RGB"
+    return profile
+
+
+def _save_geotif(raster, path, alpha=False):
+    """Write a GeoTIFF with the raster's CRS and nodata, if set.
+
+    Data is written in windows of at most WRITE_STRIP_BYTES, all bands of a
+    window at once, so no band-first copy of the whole array is made and each
+    compressed strip is written once. With ``alpha=True`` the last band is
+    labelled alpha, which GeoTIFF supports for two bands (gray, alpha) or four
+    (red, green, blue, alpha); otherwise no band is, whatever the band count.
+    A CRS of "" or "None" (how the loader records a file without one) is not
+    written.
+    """
+    profile = _geotiff_profile(raster, alpha=alpha, compress="DEFLATE")
     with rasterio.open(path, "w", **profile) as dst:
-        if raster.channels == 1:
-            dst.write(data, 1)
-        else:
-            _write_bands_in_windows(dst, data)
+        _write_bands_in_windows(dst, raster.data)
+    return True
+
+
+def _validate_web_cog(raster: Raster, profile: dict, alpha: bool) -> None:
+    if raster.data.dtype != np.uint8:
+        raise ValueError(
+            "Web optimized COG requires uint8 data. Convert before exporting."
+        )
+    if "crs" not in profile:
+        raise ValueError("Web optimized COG requires a CRS to reproject from.")
+    t = raster.georef
+    if not (t.b == 0 and t.d == 0 and t.a > 0 and t.e < 0):
+        raise ValueError(
+            "Web optimized COG requires a north-up geotransform "
+            f"(got {tuple(t)[:6]}); use web_optimized=False to keep the "
+            "raster's grid."
+        )
+    if alpha and "nodata" in profile:
+        raise ValueError(
+            "Web optimized COG cannot combine alpha=True with a nodata value; "
+            "encode missing pixels in the alpha band and clear nodata, or "
+            "use web_optimized=False."
+        )
+    expected = (4,) if alpha else (1, 3)
+    if raster.channels not in expected:
+        hint = (
+            "alpha=True"
+            if not alpha and raster.channels == 4
+            else "web_optimized=False"
+        )
+        raise ValueError(
+            f"Web optimized COG requires {' or '.join(map(str, expected))} "
+            f"bands, not {raster.channels}; use {hint}."
+        )
+
+
+def _save_cog(
+    raster: Raster,
+    path: str | Path,
+    alpha=False,
+    web_optimized=True,
+):
+    """Write a cloud-optimized GeoTIFF.
+
+    ``web_optimized=True`` reprojects uint8 data to EPSG:3857 tiles compressed
+    with JPEG (1 or 3 bands) or WebP (4 bands with ``alpha=True``); otherwise
+    the raster keeps its grid, data type and values with DEFLATE compression.
+    """
+    path = Path(path)
+    profile = _geotiff_profile(raster, alpha=alpha, tiled=True)
+    if web_optimized:
+        _validate_web_cog(raster, profile, alpha)
+
+    # Only add an all-valid source mask when the raster has neither nodata
+    # nor alpha; otherwise write_mask(True) would hide existing nodata pixels
+    # (rio-cogeo turns nodata into an internal mask for JPEG automatically).
+    add_mask = web_optimized and np.isnan(raster.nodata) and not alpha
+
+    # GDAL's cache limit is restored by hand: a rasterio.Env nested in a
+    # caller's Env leaves its own limit in place when it exits.
+    # Internal masks keep .msk files of the temporary files from being left
+    # behind where GDAL (before 3.9) writes masks externally by default.
+    cache_limit = get_gdal_config("GDAL_CACHEMAX")
+    fd, source = tempfile.mkstemp(
+        prefix=f"{path.name}.", suffix=".tmp.tif", dir=path.parent
+    )
+    os.close(fd)
+    try:
+        with rasterio.Env(GDAL_TIFF_INTERNAL_MASK=True):
+            set_gdal_config("GDAL_CACHEMAX", COG_GDAL_CACHE_BYTES)
+            with rasterio.open(source, "w", **profile) as tmp:
+                _write_bands_in_windows(tmp, raster.data)
+                if add_mask:
+                    # rio-cogeo tracks which reprojected pixels the source
+                    # covers only for a source with a mask or alpha band.
+                    tmp.write_mask(True)
+            if web_optimized:
+                import morecantile
+                from rio_cogeo.cogeo import cog_translate
+                from rio_cogeo.profiles import cog_profiles
+
+                cog_profile = cog_profiles.get("webp" if alpha else "jpeg")
+                with rasterio.open(source) as tmp:
+                    cog_translate(
+                        tmp,
+                        path,
+                        cog_profile,
+                        tms=morecantile.tms.get("WebMercatorQuad"),
+                        add_mask=add_mask,
+                        in_memory=False,
+                        quiet=True,
+                    )
+            else:
+                rasterio.shutil.copy(source, path, driver="COG", compress="DEFLATE")
+    finally:
+        set_gdal_config("GDAL_CACHEMAX", cache_limit)
+        os.remove(source)
+
     return True
 
 
 def _write_bands_in_windows(dst, data):
+    # (height, width) data is one band.
+    if data.ndim == 2:
+        data = data[..., np.newaxis]
     height, width, channels = data.shape
     pixel_bytes = channels * data.dtype.itemsize
     cols = max(1, min(width, WRITE_STRIP_BYTES // pixel_bytes))
@@ -369,12 +480,37 @@ def save(raster: Raster, path, **kwargs):
     """
     Save a `Raster` object to a file.
 
+    The format follows the path's extension, whatever its case: ``.tif``
+    (GeoTIFF), ``.cog.tif`` (cloud-optimized GeoTIFF), ``.png`` or ``.jpg``
+    (with a world file beside it), ``.csv``, ``.json`` or ``.dtcc``. The
+    options below apply only to the formats named; the others do not take
+    them.
+
     Parameters
     ----------
     raster : Raster
         The `Raster` object to save.
-    path : str
-        The path to the output file.
+    path : str or pathlib.Path
+        The path to the output file. Missing folders are created.
+    format : str, optional
+        Write this format, an extension such as ``"tif"`` or ``"cog.tif"``,
+        whatever the path's extension.
+    alpha : bool, optional
+        ``.tif`` and ``.cog.tif``. Label the last band alpha, for a raster with
+        2 bands (gray, alpha) or 4 (red, green, blue, alpha). A web optimized
+        COG with alpha needs 4 bands and is compressed with WebP, which keeps
+        the alpha band, instead of JPEG. Default False.
+    web_optimized : bool, optional
+        ``.cog.tif`` (or ``format="cog.tif"``). True reprojects to EPSG:3857
+        web mercator tiles compressed with JPEG, or WebP with ``alpha=True``,
+        for imagery shown on web maps; it needs uint8 data, a CRS, a north-up
+        geotransform, and 1 or 3 bands, or 4 with ``alpha=True`` (without
+        ``nodata``). False keeps the raster's grid, data type and values and
+        compresses with DEFLATE, as elevation and other measured data need.
+        Default True.
+    validate_schema : bool, optional
+        ``.dtcc``. Check the model against its schema before saving.
+        Default True.
     """
 
     path = Path(path)
@@ -398,6 +534,7 @@ _save_formats = {
         ".dtcc": save_model,
         ".json": _save_json_raster,
         ".tif": _save_geotif,
+        ".cog.tif": _save_cog,
         ".png": _save_image,
         ".jpg": _save_image,
         ".csv": _save_csv,
